@@ -1,0 +1,6 @@
+# The contract sources are BYTE-FROZEN: their bytes feed the escrow bytecode, and every predicted
+# order address and every termsHash commitment derives from that bytecode. Line endings therefore must
+# not be rewritten on any platform - `text=auto eol=lf` keeps a single canonical form in the repository
+# AND in the working tree, so tools/check-fingerprint.mjs (which hashes the bytes on disk) agrees with
+# the committed blobs everywhere.
+* text=auto eol=lf
