@@ -23,7 +23,7 @@ interface Vm {
 ///
 /// Environment variables (all required except FEE_RECIPIENT):
 ///   FACTORY, REGISTRY, PROVIDER, QUOTE_KEY, LOCKER, CLAIMER, AMOUNT_WEI, READY_BY, T1,
-///   FEE_BPS, FEE_RECIPIENT, SALT, SIG_R, SIG_S, SIG_V,
+///   FEE_BPS, FEE_RECIPIENT, SALT, XMR_AMOUNT, SIG_R, SIG_S, SIG_V,
 ///   COMMIT_HALF_LOCKER, ED_POINT_LOCKER, ED_VIEW_POINT_LOCKER
 contract TestOrder {
     Vm private constant vm = Vm(address(uint160(uint256(keccak256("hevm cheat code")))));
@@ -46,6 +46,9 @@ contract TestOrder {
         q.feeRecipient = vm.envAddress("FEE_RECIPIENT");
         q.validUntil = uint64(vm.envUint("VALID_UNTIL"));
         q.nonce = vm.envUint("NONCE");
+        // THE XMR SIDE OF THE DEAL (#110 step 3), in atomic units: part of the SIGNED set, so the order cannot be born
+        // with an XMR amount other than the one the provider signed.
+        q.xmrAmount = vm.envUint("XMR_AMOUNT");
     }
 
     function run() external returns (address escrowAddress, address predicted) {

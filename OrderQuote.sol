@@ -7,7 +7,7 @@ pragma solidity ^0.8.24;
 /// key), and when an order is born the escrow must be sure the signature was made by EXACTLY the key that belongs to
 /// the declared provider. The signature format is part of the protocol, and there is ONE of it: the same field set,
 /// the same domain and the same order are computed by the node and the SDK
-/// (rfq/lib/quoteEip712Spec.mjs, sdk/src/quoteEip712Spec.mjs, version 6). The same format is written here in
+/// (rfq/lib/quoteEip712Spec.mjs, sdk/src/quoteEip712Spec.mjs). The same format is written here in
 /// Solidity, because the CHAIN verifies it, not a library.
 ///
 /// WHY THE FORMAT IS EXTRACTED FROM THE ESCROW. The digest is needed in TWO places: the escrow itself (verification
@@ -46,6 +46,10 @@ library OrderQuote {
         address feeRecipient;
         uint64 validUntil;
         uint256 nonce;
+        /// @notice The XMR side of the deal, IN ATOMIC UNITS (1 XMR = 1e12): the amount the level walk gives for this
+        /// order (#110 step 3). It is bound exactly like the asset amount above and, at order birth, the chain verifies
+        /// it as part of the same digest - so the provider's signature covers the XMR the customer is shown.
+        uint256 xmrAmount;
     }
 
     /// @dev The EIP-712 domain type. This is PROTOCOL: it must match the type in the node's spec byte for byte.
@@ -55,7 +59,7 @@ library OrderQuote {
     bytes32 internal constant ORDER_QUOTE_TYPEHASH = keccak256(
         "OrderQuote(address provider,address quoteKey,address registry,address cashier,address locker,address claimer,"
         "uint256 amount,uint64 readyBy,uint64 t1,bytes32 salt,bytes32 commitHalfClaimer,bytes32 edPointClaimer,"
-        "uint256 chainId,uint256 feeBps,uint256 fee,address feeRecipient,uint64 validUntil,uint256 nonce)"
+        "uint256 chainId,uint256 feeBps,uint256 fee,address feeRecipient,uint64 validUntil,uint256 nonce,uint256 xmrAmount)"
     );
     /// @dev The domain name and version are part of the quote protocol v6.
     string internal constant DOMAIN_NAME = "NinseiEscrowFactory";
@@ -102,7 +106,8 @@ library OrderQuote {
                 quote.fee,
                 quote.feeRecipient,
                 quote.validUntil,
-                quote.nonce
+                quote.nonce,
+                quote.xmrAmount
             )
         );
     }
