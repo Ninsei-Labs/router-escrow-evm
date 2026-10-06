@@ -1,0 +1,57 @@
+name: CI
+
+# SELF-CONTAINED: this workflow checks out ONLY this repository. It needs no clone of the demo
+# repository, no service and no network beyond the runner's own toolchain download. The escrow sources
+# are the source of truth here; aleksraiden/arrakisswap-demo keeps a byte-for-byte MIRROR of them and
+# guards it with tools/check-contracts-mirror.mjs.
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  contracts:
+    name: Contracts
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      # The fingerprint guard is a plain Node script, so the runner needs Node before Foundry is even
+      # relevant.
+      - name: Set up Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22.x'
+
+      # THE VERSION IS PINNED ON PURPOSE. The input is named `version` in that action's own
+      # action.yml (foundry-rs/foundry-toolchain@v1: "Foundry version to install"); without a pin the
+      # action installs `stable`, so the build would depend on whatever Foundry shipped that week.
+      # v1.8.5 (2026-10-05) is the version the demo repository's CI runs its contract tests on too.
+      - name: Install Foundry v1.8.5
+        uses: foundry-rs/foundry-toolchain@v1
+        with:
+          version: v1.8.5
+
+      - name: forge build
+        run: forge build
+
+      - name: forge test
+        run: forge test
+
+      # NO `forge fmt --check` STEP, AND THAT IS A DECISION, NOT AN OMISSION. The sources are
+      # BYTE-FROZEN: the escrow bytecode derives from them, and every predicted order address and every
+      # termsHash commitment derives from that bytecode. `forge fmt --check` is red on 8 of the 9 .sol
+      # files (e.g. the wrapped `SECP_GX`/`SECP_N` constants and the one-parameter-per-line `event
+      # OrderTerms`), and making it green would reformat those bytes - exactly what must not happen.
+      # Formatting is therefore NOT enforced here; the byte fingerprint below is what guards the tree.
+
+      # A CHANGED BYTE MUST BE VISIBLE. The guard recomputes every git blob id from disk and both
+      # canonical digests; --teeth also proves it reddens on a flipped byte, a deleted file and an
+      # unlisted source.
+      - name: Source fingerprint
+        run: node tools/check-fingerprint.mjs --teeth
