@@ -1,12 +1,12 @@
 // SPDX-License-Identifier: MIT
 pragma solidity ^0.8.24;
 
-import {ArrakisEscrow} from "../ArrakisEscrow.sol";
-import {ArrakisEscrowFactory} from "../ArrakisEscrowFactory.sol";
+import {NinseiEscrow} from "../NinseiEscrow.sol";
+import {NinseiEscrowFactory} from "../NinseiEscrowFactory.sol";
 import {OrderQuote} from "../OrderQuote.sol";
 
-/// @dev Минимальный интерфейс чит-кодов Foundry. Объявлен здесь, а не взят из forge-std: в проекте
-/// намеренно ноль внешних зависимостей, и скрипт не исключение.
+/// @dev A minimal Foundry cheat-code interface. Declared here rather than taken from forge-std: the project
+/// deliberately has zero external dependencies, and the script is no exception.
 interface Vm {
     function startBroadcast() external;
     function stopBroadcast() external;
@@ -15,13 +15,13 @@ interface Vm {
     function envUint(string calldata name) external view returns (uint256);
 }
 
-/// @notice Тестовый ордер в тестовой сети по ВНЕШНЕЙ подписи: predict -> createOrderAndFund -> остаток.
+/// @notice A test order on a test network from an EXTERNAL signature: predict -> createOrderAndFund -> remainder.
 ///
-/// ПОЧЕМУ ПОДПИСЬ ПРИХОДИТ СНАРУЖИ, А НЕ СЧИТАЕТСЯ ЗДЕСЬ. Котировку подписывает ключ провайдера, и
-/// держать его в скрипте деплоя нельзя: подпись - отдельное действие ноды (rfq/orderQuoteV6.mjs). Скрипт
-/// лишь повторяет ордер по уже подписанным полям и проверяет, что `predict` сошёлся с созданным адресом.
+/// WHY THE SIGNATURE COMES FROM OUTSIDE AND IS NOT COMPUTED HERE. The quote is signed by the provider's key, and
+/// that key must not be kept in a deploy script: signing is a separate action of the node (rfq/orderQuoteV6.mjs).
+/// The script only replays the order from already-signed fields and checks that `predict` matched the created address.
 ///
-/// Переменные окружения (все обязательны, кроме FEE_RECIPIENT):
+/// Environment variables (all required except FEE_RECIPIENT):
 ///   FACTORY, REGISTRY, PROVIDER, QUOTE_KEY, LOCKER, CLAIMER, AMOUNT_WEI, READY_BY, T1,
 ///   FEE_BPS, FEE_RECIPIENT, SALT, SIG_R, SIG_S, SIG_V,
 ///   COMMIT_HALF_LOCKER, ED_POINT_LOCKER, ED_VIEW_POINT_LOCKER
@@ -49,7 +49,7 @@ contract TestOrder {
     }
 
     function run() external returns (address escrowAddress, address predicted) {
-        ArrakisEscrowFactory factory = ArrakisEscrowFactory(vm.envAddress("FACTORY"));
+        NinseiEscrowFactory factory = NinseiEscrowFactory(vm.envAddress("FACTORY"));
         OrderQuote.Quote memory q = _quote();
         bytes32 sigR = vm.envBytes32("SIG_R");
         bytes32 sigS = vm.envBytes32("SIG_S");
@@ -58,16 +58,16 @@ contract TestOrder {
         bytes32 edPointLocker = vm.envBytes32("ED_POINT_LOCKER");
         bytes32 edViewPointLocker = vm.envBytes32("ED_VIEW_POINT_LOCKER");
 
-        // ПОДПИСЬ ПРОВЕРЯЕТСЯ ЗДЕСЬ ЗАРАНЕЕ: адрес фабрики для домена - её же адрес, поэтому восстановление
-        // до отправки говорит, что эскроу примет эту же котировку. Ошибка в поле обнаружится ДО транзакции.
+        // THE SIGNATURE IS CHECKED HERE IN ADVANCE: the factory address for the domain is its own address, so recovery
+        // before sending says the escrow will accept this same quote. A bad field is found BEFORE the transaction.
         require(
             OrderQuote.recover(q, address(factory), block.chainid, sigR, sigS, sigV) == q.quoteKey,
             "the supplied signature does not recover to QUOTE_KEY for this factory"
         );
 
         predicted = factory.predict(q, sigR, sigS, sigV, commitHalfLocker, edPointLocker, edViewPointLocker);
-        // ВЕЛИЧИНА ВЗНОСА СЛЕДУЕТ ИЗ НАПРАВЛЕНИЯ: покупка (провайдер забирает ETH) требует `amount + fee`
-        // (комиссию платит пользователь-вносивший сверху), продажа (провайдер вносит) - ровно `amount`.
+        // THE DEPOSIT AMOUNT FOLLOWS FROM THE DIRECTION: a buy (the provider takes the ETH) requires `amount + fee`
+        // (the customer-locker pays the fee on top), a sell (the provider deposits) requires exactly `amount`.
         bool feeOnTop = (q.claimer == q.provider);
         uint256 need = feeOnTop ? q.amount + q.fee : q.amount;
 
@@ -77,7 +77,10 @@ contract TestOrder {
         );
         vm.stopBroadcast();
         require(escrowAddress == predicted, "escrow address mismatch: predict() and createOrderAndFund() disagree");
-        ArrakisEscrow escrow = ArrakisEscrow(payable(escrowAddress));
-        require(escrow.provider() == q.provider && escrow.quoteKey() == q.quoteKey, "the order must carry the quote's origin");
+        NinseiEscrow escrow = NinseiEscrow(payable(escrowAddress));
+        require(
+            escrow.provider() == q.provider && escrow.quoteKey() == q.quoteKey,
+            "the order must carry the quote's origin"
+        );
     }
 }

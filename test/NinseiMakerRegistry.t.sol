@@ -1,21 +1,22 @@
 // SPDX-License-Identifier: MIT
 pragma solidity ^0.8.24;
 
-import {ArrakisMakerRegistry} from "../ArrakisMakerRegistry.sol";
+import {NinseiMakerRegistry} from "../NinseiMakerRegistry.sol";
 
-/// @dev Минимальный интерфейс чит-кодов Foundry. Объявлен здесь, а не взят из forge-std, осознанно:
-/// правило «ноль зависимостей» касается и тестов - лишний submodule в репозитории не нужен.
+/// @dev A minimal Foundry cheat-code interface. Declared here rather than taken from forge-std, deliberately:
+/// the "zero dependencies" rule applies to the tests too - an extra submodule in the repository is not needed.
 interface Vm {
     function prank(address who) external;
     function expectRevert(bytes4 selector) external;
-    /// @dev Подпись EIP-712: приватный ключ -> (v, r, s) над переданным телом. ЭТИМ проверяется, что
-    /// подпись сделана от настоящего кошелька, а не «выглядит подписью».
+    /// @dev EIP-712 signature: private key -> (v, r, s) over the given body. THIS is how we check that the
+    /// signature was made by a real wallet rather than "looks like a signature".
     function sign(uint256 privateKey, bytes32 digest) external returns (uint8 v, bytes32 r, bytes32 s);
-    /// @dev Адрес по приватному ключу: им кошелёк провайдера и делегированный ключ получают свои адреса.
+    /// @dev The address for a private key: this is how the provider's wallet and a delegated key get their addresses.
     function addr(uint256 privateKey) external returns (address);
-    /// @dev Смена chainId: подпись, сделанная для другой сети, обязана отвергаться.
+    /// @dev Chain-id switch: a signature made for another network must be rejected.
     function chainId(uint256 newChainId) external;
-    /// @dev Журнал событий: клиент обязан уметь собрать состояние реестра по событиям, и это проверяется.
+
+    /// @dev The event log: a client must be able to rebuild the registry state from events, and that is checked.
     struct Log {
         bytes32[] topics;
         bytes data;
@@ -23,17 +24,17 @@ interface Vm {
     }
     function recordLogs() external;
     function getRecordedLogs() external returns (Log[] memory);
-    /// @dev Положить код контракта по фиксированному адресу: так тело подписи проверяется на векторе,
-    /// который не зависит от адреса, выданного развёртыванием в этом тесте.
+    /// @dev Put contract code at a fixed address: this way the signature body is checked against a vector
+    /// that does not depend on the address handed out by the deployment in this test.
     function etch(address target, bytes calldata code) external;
 }
 
-/// @dev АРРАКИС-РЕЕСТР МЕЙКЕРОВ: один вопрос - чей это ключ котировок - и ответ, проверяемый цепью.
-/// Проверяются: регистрация (провайдер = msg.sender), делегирование с подписью EIP-712 от кошелька,
-/// отказ подписи чужого кошелька, чужого реестра и чужой сети, НЕВОЗМОЖНОСТЬ РЕПЛЕЯ старой подписи после
-/// отзыва ключа, потолок 8, запрет ключа у двух провайдеров, мгновенный отзыв только кошельком и то, что
-/// утёкший ключ котировок не может ни добавить, ни убрать ключи, ни завестись провайдером.
-contract ArrakisMakerRegistryTest {
+/// @dev NINSEI MAKER REGISTRY: one question - whose quote key this is - and an answer verifiable on chain.
+/// Checked: registration (provider = msg.sender), delegation with an EIP-712 wallet signature, rejection of a
+/// foreign wallet's signature, of a foreign registry and of a foreign network, the INABILITY TO REPLAY an old
+/// signature after a key is revoked, the cap of 8, a key being barred from two providers, instant revocation by
+/// the wallet only, and that a leaked quote key can neither add nor remove keys nor register as a provider.
+contract NinseiMakerRegistryTest {
     Vm private constant vm = Vm(address(uint160(uint256(keccak256("hevm cheat code")))));
 
     uint256 private constant PROVIDER_PK = 0xA11CE;
@@ -41,14 +42,14 @@ contract ArrakisMakerRegistryTest {
     uint256 private constant LEAKED_PK = 0xC0FFEE;
     uint256 private constant STRANGER_PK = 0xDEAD;
 
-    /// @dev Адреса кошельков получены из приватных ключей чит-кодом: подпись обязана сходиться с адресом.
+    /// @dev The wallet addresses are derived from the private keys by a cheat code: the signature must match the address.
     address private PROVIDER;
     address private PROVIDER2;
-    /// @dev Делегированный ключ, который «утёк»: у него есть приватный ключ, то есть подписывать он умеет.
+    /// @dev A delegated key that has "leaked": it has a private key, so it can sign.
     address private LEAKED;
     address private STRANGER;
 
-    /// @dev Ключи котировок, которыми оперируют проверки. Разные адреса - разные ключи.
+    /// @dev The quote keys the checks work with. Different addresses - different keys.
     address private constant KEY1 = address(0x1111);
     address private constant KEY2 = address(0x2222);
     address private constant KEY3 = address(0x3333);
@@ -60,20 +61,20 @@ contract ArrakisMakerRegistryTest {
     address private constant KEY9 = address(0x9999);
 
     string private constant ENDPOINT = "https://maker.example/rfq";
-    /// @dev ФАБРИКА, которую провайдер называет своей в записи. Реестр её НЕ проверяет - только хранит.
+    /// @dev THE FACTORY the provider names as their own in the record. The registry does NOT check it - it only stores it.
     address private constant FACTORY = address(0xFAB1);
 
-    ArrakisMakerRegistry private registry;
+    NinseiMakerRegistry private registry;
 
     function setUp() public {
         PROVIDER = vm.addr(PROVIDER_PK);
         PROVIDER2 = vm.addr(PROVIDER2_PK);
         LEAKED = vm.addr(LEAKED_PK);
         STRANGER = vm.addr(STRANGER_PK);
-        registry = new ArrakisMakerRegistry();
+        registry = new NinseiMakerRegistry();
     }
 
-    // --- вспомогательное -----------------------------------------------------------------
+    // --- helpers ------------------------------------------------------------------------
 
     function setDefault(address provider, string memory endpoint) private {
         vm.prank(provider);
@@ -84,24 +85,21 @@ contract ArrakisMakerRegistryTest {
         setDefault(provider, ENDPOINT);
     }
 
-    /// @dev Подпись на делегирование ключа, посчитанная над доменом КОНКРЕТНОГО реестра.
-    function makeProofOn(
-        ArrakisMakerRegistry reg,
-        uint256 pk,
-        address provider,
-        address key,
-        uint256 nonce_
-    ) private returns (bytes memory) {
+    /// @dev A key-delegation signature computed over the domain of a SPECIFIC registry.
+    function makeProofOn(NinseiMakerRegistry reg, uint256 pk, address provider, address key, uint256 nonce_)
+        private
+        returns (bytes memory)
+    {
         (uint8 v, bytes32 r, bytes32 s) = vm.sign(pk, reg.quoteKeyDigest(provider, key, nonce_));
         return abi.encodePacked(r, s, v);
     }
 
-    /// @dev Подпись над доменом реестра по умолчанию, на ТЕКУЩЕМ нонсе провайдера.
+    /// @dev A signature over the default registry's domain, at the provider's CURRENT nonce.
     function makeProof(uint256 pk, address provider, address key) private returns (bytes memory) {
         return makeProofOn(registry, pk, provider, key, registry.nonce(provider));
     }
 
-    /// @dev Добавить ключ так, как это делает сама нода-мейкер: подпись кошелька на текущем нонсе.
+    /// @dev Add a key the way the maker node itself does: a wallet signature at the current nonce.
     function addKey(address provider, uint256 pk, address key) private {
         bytes memory proof = makeProof(pk, provider, key);
         vm.prank(provider);
@@ -118,13 +116,13 @@ contract ArrakisMakerRegistryTest {
         addKey(provider, pk, KEY7);
     }
 
-    // --- регистрация ----------------------------------------------------------------------
+    // --- registration -------------------------------------------------------------------
 
     function testSetCreatesRecordAndProviderConfirmsItself() public {
         require(registry.providerOf(PROVIDER) == address(0), "before set nobody confirms anything");
         setDefault(PROVIDER);
 
-        ArrakisMakerRegistry.Record memory r = registry.recordOf(PROVIDER);
+        NinseiMakerRegistry.Record memory r = registry.recordOf(PROVIDER);
         require(r.exists, "the record must exist");
         require(keccak256(bytes(r.endpoint)) == keccak256(bytes(ENDPOINT)), "the endpoint must be stored");
         require(r.metaHash == keccak256("meta"), "the meta hash must be stored");
@@ -132,7 +130,7 @@ contract ArrakisMakerRegistryTest {
         require(r.factory == FACTORY, "the factory named by the provider must be stored");
         require(registry.factoryOf(PROVIDER) == FACTORY, "factoryOf must answer the named factory");
 
-        // ПРОВАЙДЕР ПОДТВЕРЖДАЕТ СЕБЯ ЗАПИСЬЮ, а адрес без записи - нет.
+        // A PROVIDER VOUCHES FOR ITSELF WITH A RECORD, while an address without a record does not.
         require(registry.providerOf(PROVIDER) == PROVIDER, "a registered provider confirms itself");
         require(registry.providerOf(STRANGER) == address(0), "an address without a record confirms nothing");
         require(registry.providerOf(address(0)) == address(0), "the zero address confirms nothing");
@@ -140,17 +138,17 @@ contract ArrakisMakerRegistryTest {
         require(registry.nonce(PROVIDER) == 0, "registration alone does not move the nonce");
     }
 
-    /// @dev ФАБРИКА ОБЯЗАТЕЛЬНА, и пустой адрес отвергается: без неё клиенту нечем проверить код фабрики,
-    /// а "обязательности СВОЕЙ фабрики нет" значит лишь, что можно назвать НАШУ - но назвать надо (#103).
+    /// @dev THE FACTORY IS MANDATORY, and the zero address is rejected: without it a client has nothing to
+    /// check the factory code against, and "no obligation to have a factory OF YOUR OWN" only means that OURS may be named - but one must be named (#103).
     function testZeroFactoryIsRejectedAndFactoryIsRecorded() public {
         require(registry.factoryOf(STRANGER) == address(0), "an address without a record names no factory");
 
         vm.prank(PROVIDER);
-        vm.expectRevert(ArrakisMakerRegistry.ZeroFactory.selector);
+        vm.expectRevert(NinseiMakerRegistry.ZeroFactory.selector);
         registry.set(ENDPOINT, keccak256("meta"), 6, address(0));
         require(!registry.recordOf(PROVIDER).exists, "a rejected set must leave no record");
 
-        // НАША фабрика как выбор провайдера: реестр её принимает, не отличая от чужой.
+        // OUR factory as the provider's choice: the registry accepts it, not distinguishing it from a foreign one.
         address ours = address(0x0A11CE);
         vm.prank(PROVIDER);
         registry.set(ENDPOINT, keccak256("meta"), 6, ours);
@@ -164,7 +162,7 @@ contract ArrakisMakerRegistryTest {
         require(registry.nonce(PROVIDER) == 1, "adding a key moves the nonce");
 
         setDefault(PROVIDER, "https://maker.example/v2");
-        ArrakisMakerRegistry.Record memory r = registry.recordOf(PROVIDER);
+        NinseiMakerRegistry.Record memory r = registry.recordOf(PROVIDER);
         require(keccak256(bytes(r.endpoint)) == keccak256(bytes("https://maker.example/v2")), "the endpoint updates");
         require(r.protocolVersion == 6, "the record fields update together");
         require(registry.providerOf(KEY1) == PROVIDER, "an update must keep the keys");
@@ -172,8 +170,8 @@ contract ArrakisMakerRegistryTest {
         require(registry.nonce(PROVIDER) == 1, "an update does not change the key set, so the nonce stays");
     }
 
-    /// @dev ПОТОЛОК ДЛИНЫ ЭНДПОИНТА. Он существует, чтобы газ регистрации был ограничен: запись читает
-    /// каждый клиент, а владельца, который вычистил бы патологическую строку, у реестра нет.
+    /// @dev THE ENDPOINT LENGTH CAP. It exists so that registration gas is bounded: the record is read by
+    /// every client, and the registry has no owner who could clean up a pathological string.
     function testEndpointLengthIsCappedAt256Bytes() public {
         bytes memory exactly = new bytes(256);
         bytes memory over = new bytes(257);
@@ -183,12 +181,12 @@ contract ArrakisMakerRegistryTest {
         require(registry.recordOf(PROVIDER).exists, "exactly at the cap must be accepted");
 
         vm.prank(PROVIDER);
-        vm.expectRevert(ArrakisMakerRegistry.EndpointTooLong.selector);
+        vm.expectRevert(NinseiMakerRegistry.EndpointTooLong.selector);
         registry.set(string(over), bytes32(0), 0, FACTORY);
         require(registry.recordOf(PROVIDER).exists, "a rejected update must not erase the record");
     }
 
-    // --- делегирование (happy path) -------------------------------------------------------
+    // --- delegation (happy path) ---------------------------------------------------------
 
     function testAddQuoteKeyHappyPath() public {
         setDefault(PROVIDER);
@@ -212,12 +210,12 @@ contract ArrakisMakerRegistryTest {
 
         bytes memory proof = makeProof(PROVIDER_PK, PROVIDER, KEY9);
         vm.prank(PROVIDER);
-        vm.expectRevert(ArrakisMakerRegistry.TooManyKeys.selector);
+        vm.expectRevert(NinseiMakerRegistry.TooManyKeys.selector);
         registry.addQuoteKey(KEY9, proof);
         require(registry.providerOf(KEY9) == address(0), "the ninth key must not land");
         require(registry.keyCountOf(PROVIDER) == 8, "the cap holds");
 
-        // Отзыв освобождает место: потолок - это граница набора, а не счётчик за всю жизнь.
+        // Revocation frees a slot: the cap is a bound on the set, not a lifetime counter.
         vm.prank(PROVIDER);
         registry.removeQuoteKey(KEY1);
         addKey(PROVIDER, PROVIDER_PK, KEY9);
@@ -226,15 +224,15 @@ contract ArrakisMakerRegistryTest {
 
     function testProviderCannotRegisterItselfAsItsOwnKey() public {
         setDefault(PROVIDER);
-        // Провайдер и так всегда годен: регистрировать себя как свой же ключ нечего.
+        // The provider is always valid on their own: there is nothing to register as their own key.
         vm.prank(PROVIDER);
-        vm.expectRevert(ArrakisMakerRegistry.ProviderNeedNotRegister.selector);
+        vm.expectRevert(NinseiMakerRegistry.ProviderNeedNotRegister.selector);
         registry.addQuoteKey(PROVIDER, "");
     }
 
     function testAddQuoteKeyRequiresARecord() public {
         vm.prank(STRANGER);
-        vm.expectRevert(ArrakisMakerRegistry.NoRecord.selector);
+        vm.expectRevert(NinseiMakerRegistry.NoRecord.selector);
         registry.addQuoteKey(KEY1, "");
         require(registry.providerOf(KEY1) == address(0), "no record means no delegation");
     }
@@ -244,7 +242,7 @@ contract ArrakisMakerRegistryTest {
         addKey(PROVIDER, PROVIDER_PK, KEY1);
         bytes memory proof = makeProof(PROVIDER_PK, PROVIDER, KEY1);
         vm.prank(PROVIDER);
-        vm.expectRevert(ArrakisMakerRegistry.KeyAlreadyAdded.selector);
+        vm.expectRevert(NinseiMakerRegistry.KeyAlreadyAdded.selector);
         registry.addQuoteKey(KEY1, proof);
     }
 
@@ -255,80 +253,80 @@ contract ArrakisMakerRegistryTest {
 
         bytes memory proof = makeProof(PROVIDER2_PK, PROVIDER2, KEY1);
         vm.prank(PROVIDER2);
-        vm.expectRevert(ArrakisMakerRegistry.KeyTaken.selector);
+        vm.expectRevert(NinseiMakerRegistry.KeyTaken.selector);
         registry.addQuoteKey(KEY1, proof);
         require(registry.providerOf(KEY1) == PROVIDER, "the first owner keeps the key");
     }
 
-    /// @dev Зарегистрированный провайдер - сам себе мейкер, и ключом другого провайдера он быть не может:
-    /// иначе `providerOf` давал бы для одного адреса два разных ответа.
+    /// @dev A registered provider is a maker for themselves, and cannot be another provider's key:
+    /// otherwise `providerOf` would give two different answers for one address.
     function testRegisteredProviderCannotBecomeAKey() public {
         setDefault(PROVIDER);
         setDefault(PROVIDER2);
         bytes memory proof = makeProof(PROVIDER2_PK, PROVIDER2, PROVIDER);
         vm.prank(PROVIDER2);
-        vm.expectRevert(ArrakisMakerRegistry.KeyTaken.selector);
+        vm.expectRevert(NinseiMakerRegistry.KeyTaken.selector);
         registry.addQuoteKey(PROVIDER, proof);
     }
 
-    /// @dev И обратное: делегированный ключ не может сам завести запись провайдера.
+    /// @dev And the converse: a delegated key cannot itself open a provider record.
     function testDelegatedKeyCannotRegisterAsProvider() public {
         setDefault(PROVIDER);
         addKey(PROVIDER, PROVIDER_PK, KEY1);
         vm.prank(KEY1);
-        vm.expectRevert(ArrakisMakerRegistry.AlreadyAQuoteKey.selector);
+        vm.expectRevert(NinseiMakerRegistry.AlreadyAQuoteKey.selector);
         registry.set("https://rogue.example", bytes32(0), 0, FACTORY);
     }
 
-    // --- подпись: чужой кошелёк, чужой реестр, чужая сеть, старый нонс ---------------------
+    // --- signature: foreign wallet, foreign registry, foreign network, old nonce --------------
 
     function testProofFromAnotherWalletIsRefused() public {
         setDefault(PROVIDER);
-        // Подпись сделана, но ДРУГИМ кошельком: цепь сверяет подписанта с провайдером.
+        // The signature was made, but by ANOTHER wallet: the chain checks the signer against the provider.
         bytes memory proof = makeProof(STRANGER_PK, PROVIDER, KEY1);
         vm.prank(PROVIDER);
-        vm.expectRevert(ArrakisMakerRegistry.BadProof.selector);
+        vm.expectRevert(NinseiMakerRegistry.BadProof.selector);
         registry.addQuoteKey(KEY1, proof);
         require(registry.providerOf(KEY1) == address(0), "a foreign signature must not delegate");
     }
 
-    /// @dev Подпись, сделанная для ДРУГОГО адреса реестра: `verifyingContract` входит в домен, поэтому
-    /// подпись одного реестра не годится в другом.
+    /// @dev A signature made for ANOTHER registry address: `verifyingContract` is part of the domain, so a
+    /// signature of one registry is no good in another.
     function testProofForAnotherRegistryIsRefused() public {
         setDefault(PROVIDER);
-        ArrakisMakerRegistry other = new ArrakisMakerRegistry();
+        NinseiMakerRegistry other = new NinseiMakerRegistry();
         bytes memory proof = makeProofOn(other, PROVIDER_PK, PROVIDER, KEY1, registry.nonce(PROVIDER));
         vm.prank(PROVIDER);
-        vm.expectRevert(ArrakisMakerRegistry.BadProof.selector);
+        vm.expectRevert(NinseiMakerRegistry.BadProof.selector);
         registry.addQuoteKey(KEY1, proof);
     }
 
-    /// @dev Подпись, сделанная ДЛЯ ДРУГОЙ СЕТИ: `chainId` живой, а не кэш, поэтому смена сети обесценивает
-    /// подпись - в том числе при форке.
+    /// @dev A signature made FOR ANOTHER NETWORK: `chainId` is live rather than cached, so a network change
+    /// devalues the signature - including on a fork.
     function testProofForAnotherChainIdIsRefused() public {
         setDefault(PROVIDER);
         vm.chainId(11155111); // sepolia
         bytes memory proof = makeProof(PROVIDER_PK, PROVIDER, KEY1);
-        vm.chainId(42161);    // arbitrum one
+        vm.chainId(42161); // arbitrum one
         vm.prank(PROVIDER);
-        vm.expectRevert(ArrakisMakerRegistry.BadProof.selector);
+        vm.expectRevert(NinseiMakerRegistry.BadProof.selector);
         registry.addQuoteKey(KEY1, proof);
     }
 
     function testProofWithAStaleNonceIsRefused() public {
         setDefault(PROVIDER);
         addKey(PROVIDER, PROVIDER_PK, KEY1); // nonce -> 1
-        // Подпись на KEY2 сделана под нонс 0, но он уже израсходован.
+        // The signature for KEY2 was made at nonce 0, but it has already been spent.
         bytes memory proof = makeProofOn(registry, PROVIDER_PK, PROVIDER, KEY2, 0);
         vm.prank(PROVIDER);
-        vm.expectRevert(ArrakisMakerRegistry.BadProof.selector);
+        vm.expectRevert(NinseiMakerRegistry.BadProof.selector);
         registry.addQuoteKey(KEY2, proof);
     }
 
-    /// @dev ГЛАВНАЯ ПРОВЕРКА ПРОТИВ РЕПЛЕЯ. Ключ добавлен подписью на нонсе 0, затем отозван. ТА ЖЕ
-    /// подпись предъявляется снова - и обязана отвергаться, иначе отзыв ключа ничего не значил бы: ключ
-    /// вернулся бы в набор той самой подписью, которую уже один раз использовали. Держится это на нонсе,
-    /// который растёт на каждое изменение набора, и на сверке подписи с ТЕКУЩИМ нонсом.
+    /// @dev THE MAIN ANTI-REPLAY CHECK. The key was added by a signature at nonce 0, then revoked. THE SAME
+    /// signature is presented again - and must be rejected, otherwise revoking the key would mean nothing: the
+    /// key would return to the set via the very signature that had already been used once. This rests on the nonce,
+    /// which grows on every change of the set, and on checking the signature against the CURRENT nonce.
     function testOldProofCannotReplayAfterKeyRevocation() public {
         setDefault(PROVIDER);
         bytes memory proof = makeProofOn(registry, PROVIDER_PK, PROVIDER, KEY1, 0);
@@ -343,9 +341,9 @@ contract ArrakisMakerRegistryTest {
         require(registry.providerOf(KEY1) == address(0), "the revoked key stops confirming");
         require(registry.nonce(PROVIDER) == 2, "revocation moves the nonce too");
 
-        // Реплей: та же самая подпись. Нонс 0 больше не текущий - добавить ключ нельзя.
+        // Replay: the very same signature. Nonce 0 is no longer current - the key cannot be added.
         vm.prank(PROVIDER);
-        vm.expectRevert(ArrakisMakerRegistry.BadProof.selector);
+        vm.expectRevert(NinseiMakerRegistry.BadProof.selector);
         registry.addQuoteKey(KEY1, proof);
         require(registry.providerOf(KEY1) == address(0), "the replay must not resurrect the key");
         require(registry.keyCountOf(PROVIDER) == 0, "the key set stays empty");
@@ -354,78 +352,77 @@ contract ArrakisMakerRegistryTest {
     function testProofShapeIsChecked() public {
         setDefault(PROVIDER);
         vm.prank(PROVIDER);
-        vm.expectRevert(ArrakisMakerRegistry.BadProof.selector);
-        registry.addQuoteKey(KEY1, "0x1234"); // не 65 байт
+        vm.expectRevert(NinseiMakerRegistry.BadProof.selector);
+        registry.addQuoteKey(KEY1, "0x1234"); // not 65 bytes
         vm.prank(PROVIDER);
-        vm.expectRevert(ArrakisMakerRegistry.BadProof.selector);
+        vm.expectRevert(NinseiMakerRegistry.BadProof.selector);
         registry.addQuoteKey(KEY1, "");
     }
 
-    // --- отзыв и границы прав -------------------------------------------------------------
+    // --- revocation and the bounds of rights ------------------------------------------------
 
     function testOnlyProviderCanRevokeKey() public {
         setDefault(PROVIDER);
         setDefault(PROVIDER2);
         addKey(PROVIDER, PROVIDER_PK, KEY1);
 
-        // Посторонний (в том числе другой провайдер) отозвать чужой ключ не может.
+        // An outsider (including another provider) cannot revoke someone else's key.
         vm.prank(STRANGER);
-        vm.expectRevert(ArrakisMakerRegistry.NotProvider.selector);
+        vm.expectRevert(NinseiMakerRegistry.NotProvider.selector);
         registry.removeQuoteKey(KEY1);
         vm.prank(PROVIDER2);
-        vm.expectRevert(ArrakisMakerRegistry.NotProvider.selector);
+        vm.expectRevert(NinseiMakerRegistry.NotProvider.selector);
         registry.removeQuoteKey(KEY1);
         require(registry.providerOf(KEY1) == PROVIDER, "nobody but the owner may revoke");
 
-        // Сам ключ котировок - тоже не провайдер, отозвать себя он не может.
+        // The quote key itself is not a provider either, so it cannot revoke itself.
         vm.prank(KEY1);
-        vm.expectRevert(ArrakisMakerRegistry.NotProvider.selector);
+        vm.expectRevert(NinseiMakerRegistry.NotProvider.selector);
         registry.removeQuoteKey(KEY1);
 
-        // Несуществующий ключ и свой же адрес как ключ - тоже отказ.
+        // A non-existent key and one's own address as a key are refusals too.
         vm.prank(PROVIDER);
-        vm.expectRevert(ArrakisMakerRegistry.NotProvider.selector);
+        vm.expectRevert(NinseiMakerRegistry.NotProvider.selector);
         registry.removeQuoteKey(PROVIDER);
 
-        // А сам провайдер - может, мгновенно.
+        // But the provider themselves can - instantly.
         vm.prank(PROVIDER);
         registry.removeQuoteKey(KEY1);
         require(registry.providerOf(KEY1) == address(0), "the owner revokes");
     }
 
-    /// @dev УТЁКШИЙ КЛЮЧ КОТИРОВОК НЕ МОЖЕТ НИЧЕГО. У него есть приватный ключ, то есть подписывать он
-    /// умеет, - но провайдером он не является, а ключом уже является. Ни добавить, ни убрать, ни завести
-    /// свою запись он не может.
+    /// @dev A LEAKED QUOTE KEY CAN DO NOTHING. It has a private key, so it can sign - but it is not a provider,
+    /// and it already is a key. It can neither add, nor remove, nor open a record of its own.
     function testLeakedQuoteKeyCannotAddOrRemoveAnything() public {
         setDefault(PROVIDER);
         addKey(PROVIDER, PROVIDER_PK, LEAKED);
         require(registry.providerOf(LEAKED) == PROVIDER, "the leaked key is delegated to the provider");
 
-        // Добавить другой ключ: подпись-то он сделать может, но записи у него нет.
+        // Add another key: it can make the signature, but it has no record.
         bytes memory proof = makeProof(LEAKED_PK, LEAKED, KEY2);
         vm.prank(LEAKED);
-        vm.expectRevert(ArrakisMakerRegistry.NoRecord.selector);
+        vm.expectRevert(NinseiMakerRegistry.NoRecord.selector);
         registry.addQuoteKey(KEY2, proof);
         require(registry.providerOf(KEY2) == address(0), "a leaked key adds nothing");
 
-        // Добавить себя как ключ: он и есть ключ, а не провайдер.
+        // Add itself as a key: it is a key, not a provider.
         vm.prank(LEAKED);
-        vm.expectRevert(ArrakisMakerRegistry.ProviderNeedNotRegister.selector);
+        vm.expectRevert(NinseiMakerRegistry.ProviderNeedNotRegister.selector);
         registry.addQuoteKey(LEAKED, "");
 
-        // Убрать чужой ключ и себя - он не провайдер.
+        // Remove someone else's key and itself - it is not a provider.
         addKey(PROVIDER, PROVIDER_PK, KEY2);
         vm.prank(LEAKED);
-        vm.expectRevert(ArrakisMakerRegistry.NotProvider.selector);
+        vm.expectRevert(NinseiMakerRegistry.NotProvider.selector);
         registry.removeQuoteKey(KEY2);
         vm.prank(LEAKED);
-        vm.expectRevert(ArrakisMakerRegistry.NotProvider.selector);
+        vm.expectRevert(NinseiMakerRegistry.NotProvider.selector);
         registry.removeQuoteKey(LEAKED);
         require(registry.providerOf(KEY2) == PROVIDER, "the provider keeps its keys");
 
-        // Удалить запись провайдера - у него нет своей записи.
+        // Delete a provider record - it has no record of its own.
         vm.prank(LEAKED);
-        vm.expectRevert(ArrakisMakerRegistry.NoRecord.selector);
+        vm.expectRevert(NinseiMakerRegistry.NoRecord.selector);
         registry.remove();
         require(registry.providerOf(LEAKED) == PROVIDER, "the provider record survives a leaked key");
     }
@@ -434,7 +431,7 @@ contract ArrakisMakerRegistryTest {
         setDefault(PROVIDER);
         addKey(PROVIDER, PROVIDER_PK, KEY1);
         require(registry.providerOf(KEY1) == PROVIDER, "the key works");
-        // Никаких задержек и двух шагов: отзыв действует в той же транзакции.
+        // No delays and no two steps: the revocation takes effect in the same transaction.
         vm.prank(PROVIDER);
         registry.removeQuoteKey(KEY1);
         require(registry.providerOf(KEY1) == address(0), "revocation takes effect at once");
@@ -462,12 +459,12 @@ contract ArrakisMakerRegistryTest {
 
     function testRemoveWithoutRecordReverts() public {
         vm.prank(STRANGER);
-        vm.expectRevert(ArrakisMakerRegistry.NoRecord.selector);
+        vm.expectRevert(NinseiMakerRegistry.NoRecord.selector);
         registry.remove();
     }
 
-    /// @dev НОНС РАСТЁТ МОНОТОННО НА КАЖДОЕ ИЗМЕНЕНИЕ НАБОРА и не сбрасывается ни отзывом, ни удалением
-    /// записи: иначе подписи, сделанные до удаления, ожили бы при повторной регистрации того же адреса.
+    /// @dev THE NONCE GROWS MONOTONICALLY ON EVERY CHANGE OF THE SET and is not reset by a revocation or a
+    /// record deletion: otherwise signatures made before the deletion would come back to life when the same address registers again.
     function testNonceGrowsMonotonicallyAcrossChanges() public {
         setDefault(PROVIDER);
         require(registry.nonce(PROVIDER) == 0, "a fresh record starts at zero");
@@ -489,40 +486,34 @@ contract ArrakisMakerRegistryTest {
         require(registry.nonce(PROVIDER) == 6, "and the next add continues from where it was");
     }
 
-    // --- формат подписи: независимый вектор -----------------------------------------------
+    // --- signature format: an independent vector --------------------------------------------
 
-    /// @dev ВЕКТОР EIP-712, ПОСЧИТАННЫЙ НЕЗАВИСИМО - не этим контрактом и не этим тестом, а отдельной
-    /// реализацией на keccak256 (см. отчёт о прогоне). Контракт обязан выдавать ровно это тело подписи.
-    /// Смысл: все прочие проверки подписи самосогласованы (подписываем и сверяем одной и той же формулой),
-    /// и ошибка в кодировании домена или тела осталась бы незамеченной - а нода этапа 1 подписала бы одно,
-    /// тогда как цепь спросила бы другое. Вектор закрывает именно этот разрыв.
-    /// Вход вектора: chainId 42161, verifyingContract 0x1111..1111, provider 0x..0A11, key 0x..0B0B, nonce 7.
+    /// @dev AN EIP-712 VECTOR COMPUTED INDEPENDENTLY - not by this contract and not by this test, but by a
+    /// separate keccak256 implementation (see the run report). The contract must produce exactly this signature body.
+    /// The point: all other signature checks are self-consistent (we sign and check with the same formula), so an
+    /// error in encoding the domain or the body would go unnoticed - and stage 1's node would sign one thing while
+    /// the chain asked for another. The vector closes exactly that gap.
+    /// Vector input: chainId 42161, verifyingContract 0x1111..1111, provider 0x..0A11, key 0x..0B0B, nonce 7.
     function testQuoteKeyDigestMatchesIndependentEip712Vector() public {
         address fixedRegistry = address(0x1111111111111111111111111111111111111111);
-        vm.etch(fixedRegistry, type(ArrakisMakerRegistry).runtimeCode);
+        vm.etch(fixedRegistry, type(NinseiMakerRegistry).runtimeCode);
         vm.chainId(42161);
 
-        bytes32 expected = 0x339993fd894551369cb3f6c7f7cb020c485d81b97ad686e16546379bbe693c17;
-        bytes32 got = ArrakisMakerRegistry(fixedRegistry).quoteKeyDigest(
-            address(uint160(0xA11)),
-            address(uint160(0xB0B)),
-            7
-        );
+        bytes32 expected = 0x8af5a34d14c4e99d76b2eec95ac2e1ff74ea3b2f9b09e7b1972c261195f4bbfc;
+        bytes32 got =
+            NinseiMakerRegistry(fixedRegistry).quoteKeyDigest(address(uint160(0xA11)), address(uint160(0xB0B)), 7);
         require(got == expected, "the digest must match the independently computed EIP-712 vector");
 
-        // Контроль: другой nonce даёт другое тело - вектор не «подходит ко всему».
-        bytes32 other = ArrakisMakerRegistry(fixedRegistry).quoteKeyDigest(
-            address(uint160(0xA11)),
-            address(uint160(0xB0B)),
-            8
-        );
+        // Control: another nonce gives another body - the vector does not "fit everything".
+        bytes32 other =
+            NinseiMakerRegistry(fixedRegistry).quoteKeyDigest(address(uint160(0xA11)), address(uint160(0xB0B)), 8);
         require(other != expected, "the nonce must change the digest");
     }
 
-    // --- события --------------------------------------------------------------------------
+    // --- events -----------------------------------------------------------------------------
 
-    /// @dev КЛИЕНТ ОБЯЗАН СОБРАТЬ СОСТОЯНИЕ ПО СОБЫТИЯМ. Последовательность, которую он увидит, обязана
-    /// быть полной: у каждой смены записи, набора и провайдера есть своё событие.
+    /// @dev A CLIENT MUST REBUILD STATE FROM EVENTS. The sequence it sees must be complete: every change of a
+    /// record, a set and a provider has its own event.
     function testEventsAllowStateRebuild() public {
         bytes32 setTopic = keccak256("ProviderSet(address,string,bytes32,uint32,address)");
         bytes32 addTopic = keccak256("QuoteKeyAdded(address,address)");
@@ -530,21 +521,23 @@ contract ArrakisMakerRegistryTest {
         bytes32 removeProviderTopic = keccak256("ProviderRemoved(address)");
 
         vm.recordLogs();
-        setDefault(PROVIDER);                    // 1 ProviderSet
-        addKey(PROVIDER, PROVIDER_PK, KEY1);     // 2 QuoteKeyAdded
+        setDefault(PROVIDER); // 1 ProviderSet
+        addKey(PROVIDER, PROVIDER_PK, KEY1); // 2 QuoteKeyAdded
         vm.prank(PROVIDER);
-        registry.removeQuoteKey(KEY1);           // 3 QuoteKeyRemoved
-        setDefault(PROVIDER);                    // 4 ProviderSet
-        addKey(PROVIDER, PROVIDER_PK, KEY1);     // 5 QuoteKeyAdded
+        registry.removeQuoteKey(KEY1); // 3 QuoteKeyRemoved
+        setDefault(PROVIDER); // 4 ProviderSet
+        addKey(PROVIDER, PROVIDER_PK, KEY1); // 5 QuoteKeyAdded
         vm.prank(PROVIDER);
-        registry.remove();                       // 6 QuoteKeyRemoved + 7 ProviderRemoved
+        registry.remove(); // 6 QuoteKeyRemoved + 7 ProviderRemoved
 
         Vm.Log[] memory logs = vm.getRecordedLogs();
         require(logs.length == 7, "one event per change, no more, no less");
 
-        require(logs[0].topics[0] == setTopic && logs[0].topics[1] == bytes32(uint256(uint160(PROVIDER))),
-            "ProviderSet must name the provider");
-        // ФАБРИКА ЕДЕТ В ДАННЫХ СОБЫТИЯ: клиент собирает запись из событий, и поле factory обязано быть видно.
+        require(
+            logs[0].topics[0] == setTopic && logs[0].topics[1] == bytes32(uint256(uint160(PROVIDER))),
+            "ProviderSet must name the provider"
+        );
+        // THE FACTORY TRAVELS IN THE EVENT DATA: the client rebuilds the record from events, and the factory field must be visible.
         bytes memory setData = logs[0].data;
         address eventFactory;
         assembly { eventFactory := mload(add(add(setData, 0x20), 0x60)) }
@@ -562,13 +555,13 @@ contract ArrakisMakerRegistryTest {
         require(logs[6].topics[1] == bytes32(uint256(uint160(PROVIDER))), "ProviderRemoved: provider");
     }
 
-    // --- формат подписи: высокое s (EIP-2) и соглашение о v ------------------------------
+    // --- signature format: high s (EIP-2) and the v convention ------------------------------
 
-    /// @dev ОТКАЗ ПО ВЫСОКОМУ `s` (EIP-2). У подписи ECDSA есть зеркальный двойник - (r, n - s, другой `v`),
-    /// и он проверяется ТЕМ ЖЕ кошельком. Пока низкое `s` не требуется, реестр принял бы одну подпись в двух
-    /// видах (malleability). Здесь предъявляется именно двойник: он ВОССТАНАВЛИВАЕТСЯ в кошелёк провайдера
-    /// (то есть при снятой охране прошёл бы), но обязан быть отвергнут - снятие строки `s <= n/2` краснит
-    /// эту пробу. Проверка смотрит и на отказ, и на то, что ключ не лёг.
+    /// @dev REFUSAL ON HIGH `s` (EIP-2). An ECDSA signature has a mirror twin - (r, n - s, another `v`) - and it
+    /// is checked by the SAME wallet. Until a low `s` is required, the registry would accept one signature in two
+    /// shapes (malleability). Here exactly the twin is presented: it RECOVERS to the provider's wallet (that is, it
+    /// would pass with the guard removed), but must be rejected - removing the `s <= n/2` line reddens this probe.
+    /// The check looks both at the refusal and at the key not having landed.
     function testHighSProofIsRefusedEvenThoughItRecovers() public {
         setDefault(PROVIDER);
         bytes32 digest = registry.quoteKeyDigest(PROVIDER, KEY1, registry.nonce(PROVIDER));
@@ -581,21 +574,21 @@ contract ArrakisMakerRegistryTest {
         bytes memory proof = abi.encodePacked(r, sHigh, vFlip);
 
         vm.prank(PROVIDER);
-        vm.expectRevert(ArrakisMakerRegistry.BadProof.selector);
+        vm.expectRevert(NinseiMakerRegistry.BadProof.selector);
         registry.addQuoteKey(KEY1, proof);
         require(registry.providerOf(KEY1) == address(0), "a high-s twin must not delegate");
         require(registry.keyCountOf(PROVIDER) == 0, "the key set must stay empty");
     }
 
-    /// @dev СОГЛАШЕНИЕ О `v`. Кошелёк или нода могут отдать `v` как сырой recovery id 0/1, а не 27/28:
-    /// реестр обязан нормализовать его и принять подпись. Проба предъявляет подпись ИМЕННО в виде 0/1;
-    /// снятие строки нормализации отправит её в отказ `v != 27 && v != 28`, и проба покраснеет.
+    /// @dev THE `v` CONVENTION. A wallet or node may hand `v` as a raw recovery id 0/1 rather than 27/28: the
+    /// registry must normalize it and accept the signature. The probe presents a signature PRECISELY as 0/1;
+    /// removing the normalization line sends it into the `v != 27 && v != 28` refusal, and the probe reddens.
     function testProofWithVInZeroOneConventionIsAccepted() public {
         setDefault(PROVIDER);
         bytes32 digest = registry.quoteKeyDigest(PROVIDER, KEY1, registry.nonce(PROVIDER));
         (uint8 v, bytes32 r, bytes32 s) = vm.sign(PROVIDER_PK, digest);
         require(v == 27 || v == 28, "vm.sign returns a canonical v");
-        uint8 vRaw = v - 27; // 0 или 1: сырой recovery id
+        uint8 vRaw = v - 27; // 0 or 1: raw recovery id
         bytes memory proof = abi.encodePacked(r, s, vRaw);
 
         vm.prank(PROVIDER);
@@ -604,5 +597,4 @@ contract ArrakisMakerRegistryTest {
         require(registry.keyCountOf(PROVIDER) == 1, "the key must land");
         require(registry.nonce(PROVIDER) == 1, "adding the key moves the nonce");
     }
-
 }

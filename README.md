@@ -1,288 +1,287 @@
-# Контракты: эскроу одной сделки
+# The contracts: the escrow of a single deal
 
-Foundry-проект, который живёт внутри репозитория демки. Зависимостей нет: ни `forge-std`, ни
-submodule, ни `lib/` — тесты объявляют нужные чит-коды сами (см. `test/ArrakisEscrow.t.sol`).
+A Foundry project that lives inside the demo repository. There are no dependencies: no `forge-std`, no
+submodule, no `lib/` - the tests declare the cheat codes they need themselves (see `test/NinseiEscrow.t.sol`).
 
 ```
-ArrakisEscrow.sol          один контракт = один ордер: markReady -> claim(bytes32) | refund(bytes32),
-                           плюс два спасения лишнего после закрытия: rescueStrayEth() | rescueToken(address).
-                           При рождении ПРОВЕРЯЕТ ПОДПИСАННУЮ КОТИРОВКУ, берёт реестр и комиссию ИЗ УСЛОВИЙ
-                           ОРДЕРА; держит требуемый взнос (покупка: amount + fee, продажа: amount) и в
-                           claim платит забирающему, а комиссию ЗАЧИСЛЯЕТ в кассу (ArrakisFeeVault).
-OrderQuote.sol             формат подписанной котировки v6 на Solidity (EIP-712): дайджест и восстановление,
-                           тот же набор полей и домен, что в rfq/lib/quoteEip712Spec.mjs и sdk/src/.
-ArrakisFeeVault.sol        касса комиссии: БЕЗ владельца, счётом ПО ПОЛУЧАТЕЛЯМ (depositFor/withdraw).
-                           Отправлять комиссию сразу нельзя - получатель без receive() сломал бы забор
-                           (док 52 §13); здесь комиссия зачисляется, а забирает её получатель сам.
-ArrakisMakerRegistry.sol   реестр мейкеров: отвечает, ЧЕЙ это ключ котировок (providerOf); делегированные
-                           ключи, мгновенный отзыв, потолок 8; без владельца и без залога (#77).
-ArrakisEscrowFactory.sol   деплой эскроу с предсказуемым адресом (CREATE2) + predict(), событие OrderCreated.
-                           Заводит СВОЮ кассу; настроек комиссии у фабрики НЕТ - ставка и получатель в
-                           подписанных условиях ордера, а реестр - параметр ордера, не настройка.
-test/ArrakisEscrow.t.sol   тесты эскроу: котировка/реестр/комиссия (оба направления)/касса, окна #88,
-                           границы, повторный вход, спасение лишнего (ETH и токены), вектор подписи
-test/ArrakisMakerRegistry.t.sol  тесты реестра: делегирование, отзыв, потолок ключей, права
-foundry.toml               src = ".", solc 0.8.24, evm paris (набор опкодов Arbitrum One), via_ir
-foundry.toml               src = ".", solc 0.8.24, evm paris (набор опкодов Arbitrum One), via_ir
+NinseiEscrow.sol          one contract = one order: markReady -> claim(bytes32) | refund(bytes32),
+                           plus two rescues of surplus after closing: rescueStrayEth() | rescueToken(address).
+                           At birth it VERIFIES THE SIGNED QUOTE, takes the registry and the fee FROM THE ORDER
+                           CONDITIONS; it holds the required deposit (buy: amount + fee, sell: amount) and on
+                           claim pays the claimer while CREDITING the fee to the cashier (NinseiFeeVault).
+OrderQuote.sol             the signed quote format v6 in Solidity (EIP-712): digest and recovery,
+                           the same field set and domain as in rfq/lib/quoteEip712Spec.mjs and sdk/src/.
+NinseiFeeVault.sol        the fee cashier: WITHOUT an owner, credited PER RECIPIENT (depositFor/withdraw).
+                           The fee cannot be sent immediately - a recipient without receive() would break the
+                           claim (doc 52 §13); here the fee is credited and the recipient withdraws it themselves.
+NinseiMakerRegistry.sol   the maker registry: it answers WHOSE quote key this is (providerOf); delegated
+                           keys, instant revocation, a cap of 8; no owner and no stake (#77).
+NinseiEscrowFactory.sol   deploys the escrow at a predictable address (CREATE2) + predict(), the OrderCreated event.
+                           It does NOT mint its own cashier; it has NO fee settings - the rate and the recipient are in
+                           the signed order conditions, and the registry is an order parameter, not a setting.
+test/NinseiEscrow.t.sol   escrow tests: quote/registry/fee (both directions)/cashier, the #88 windows,
+                           boundaries, reentry, rescuing surplus (ETH and tokens), the signature vector
+test/NinseiMakerRegistry.t.sol  registry tests: delegation, revocation, the key cap, rights
+foundry.toml               src = ".", solc 0.8.24, evm paris (the Arbitrum One opcode set), via_ir
 ```
 
-## Что контракт делает
+## What the contract does
 
-Одна сторона вносит **нативный ETH**, вторая забирает его, предъявив **свою половину** ключа траты
-Monero. Половина при этом становится публичной — именно на этом держится связь с Monero-ногой: из двух
-половин стороны собирают ключ к совместному адресу (`.hermes/docs/27-half-release-by-settlement.md`).
+One side deposits **native ETH**, the other takes it by presenting **their half** of the Monero spend key.
+The half becomes public in the process - and that is exactly what ties the deal to the Monero leg: from the
+two halves the sides assemble the key to the shared address (`.hermes/docs/27-half-release-by-settlement.md`).
 
-| Функция | Кто | Когда | Итог |
+| Function | Who | When | Result |
 |---|---|---|---|
-| `fund()` (`:238-244`) | только `locker`, ровно `amount + fee` | один раз и **только пока ордер открыт** | ордер профинансирован; события не эмитит |
-| `markReady()` (`:249-261`) | только `locker` | на зафондированном ордере, только до `readyBy`, один раз | флаг «XMR вижу»: без него `claim` запрещён |
-| `claim(halfClaimer)` (`:263-292`) | кто угодно, с половиной забирающего | при `ready`, до `t1` | `amount` уходит `claimer`, `fee` — получателю комиссии, половина публикуется (`HalfRevealed`) |
-| `refund(halfLocker)` (`:294-325`) | кто угодно, **с половиной внёсшего** | с `t1` | `amount + fee` возвращаются `locker`, половина публикуется (`HalfRevealed`) |
-| `rescueStrayEth()` (`:327-362`) | кто угодно | **только после закрытия** ордера | ETH, попавший мимо обычных путей, уходит `locker`; комиссию он НЕ трогает |
-| `rescueToken(address)` (`:364-395`) | кто угодно | **только после закрытия** ордера | то же для ERC-20, получатель тоже `locker` |
-| `status()` (`:406-408`) | все | всегда | внесено, забрано, возвращено, остаток — одним вызовом |
-| `termsHash()` (`:397-404`) | все | всегда | один идентификатор условий для обеих сторон, вместе с `fee` и получателем |
+| `fund()` (`:238-244`) | only the `locker`, exactly `amount + fee` | once and **only while the order is open** | the order is funded; it emits no event |
+| `markReady()` (`:249-261`) | only the `locker` | on a funded order, only before `readyBy`, once | the "I see the XMR" flag: without it `claim` is forbidden |
+| `claim(halfClaimer)` (`:263-292`) | anyone, with the claimer's half | with `ready`, before `t1` | `amount` goes to the `claimer`, `fee` to the fee recipient, and the half is published (`HalfRevealed`) |
+| `refund(halfLocker)` (`:294-325`) | anyone, **with the depositor's half** | from `t1` | `amount + fee` are returned to the `locker`, the half is published (`HalfRevealed`) |
+| `rescueStrayEth()` (`:327-362`) | anyone | **only after the order is closed** | ETH that arrived outside the usual paths goes to the `locker`; it does NOT touch the fee |
+| `rescueToken(address)` (`:364-395`) | anyone | **only after the order is closed** | the same for an ERC-20, the recipient is also the `locker` |
+| `status()` (`:406-408`) | all | always | funded, claimed, refunded, balance - in one call |
+| `termsHash()` (`:397-404`) | all | always | one conditions identifier for both sides, together with `fee` and the recipient |
 
-Роли симметричны: в покупке XMR вносит пользователь, забирает мейкер; в продаже — наоборот. Контракт
-об этом не знает: есть `locker` (внёс) и `claimer` (забрал по половине). Обратное направление
-проверено тестом с переменой ролей, отдельного контракта ему не нужно.
+The roles are symmetric: in a buy the user deposits XMR and the maker takes it; in a sell it is the other way
+round. The contract does not know about this: there is a `locker` (deposited) and a `claimer` (took by half).
+The reverse direction is covered by a test with swapped roles; it needs no separate contract.
 
-**Событий у контракта четыре.** `HalfRevealed(bytes32 half, bool byClaimer)` (`:115`), `OrderTerms(...)`
-(`:117-123`), `Ready(address indexed by)` (`:125`) и `StrayRescued(address indexed token,
-address indexed to, uint256 amount)` (`:129`) — одно событие на оба пути спасения: `token == address(0)`
-значит нативный ETH, иначе это адрес токена. Из `HalfRevealed` видно и забрано, и возвращено (признак
-`byClaimer`). Отдельно заведён только `fund()`: он не эмитит ничего, а создание с деньгами одной
-транзакцией даёт `Ready(address(0))` (`:194`) — «Ready с нулём» значит «деньги внесены», а не
-«готовность». Для индексатора это ловушка, и состояние всё равно читается вызовом `status()`.
+**The contract has four events.** `HalfRevealed(bytes32 half, bool byClaimer)` (`:115`), `OrderTerms(...)`
+(`:117-123`), `Ready(address indexed by)` (`:125`) and `StrayRescued(address indexed token,
+address indexed to, uint256 amount)` (`:129`) - one event for both rescue paths: `token == address(0)`
+means native ETH, otherwise it is a token address. From `HalfRevealed` both a claim and a refund are visible
+(the `byClaimer` flag). Only `fund()` is treated separately: it emits nothing, while creation with money in
+one transaction gives `Ready(address(0))` (`:194`) - "Ready with zero" means "the money is deposited", not
+"readiness". For an indexer this is a trap, and the state is read by a `status()` call anyway.
 
-## Чего здесь нет — и это главное
+## What is not here - and that is the point
 
-Нет владельца, нет admin-функций, нет апгрейда, нет прокси, нет оракула, нет паузы, нет способа снять
-деньги «по решению». Комиссия ЕСТЬ, но она не функция и не настройка: это два неизменяемых поля,
-заданных фабрикой при создании ордера (см. раздел про комиссию ниже). Две функции спасения (`rescueStrayEth`, `rescueToken`) — **не
-исключение из этого правила**: они платят только по одному адресу, зафиксированному в конструкторе
-(`locker`), только после закрытия ордера и только то, что оказалось на контракте **помимо** обычных
-путей. Ни одну из них нельзя направить ни на чужой адрес, ни на открытый ордер — это закреплено
-тестами (см. ниже).
+No owner, no admin functions, no upgrade, no proxy, no oracle, no pause, no way to take the money "by
+decision". The fee EXISTS, but it is not a function or a setting: it is two immutable fields set by the
+factory when the order is created (see the fee section below). The two rescue functions (`rescueStrayEth`, `rescueToken`) are **not an
+exception to that rule**: they pay to exactly one address fixed in the constructor
+(`locker`), only after the order is closed, and only what ended up on the contract **besides** the usual
+paths. Neither of them can be aimed at a foreign address or at an open order - that is pinned
+by the tests (see below).
 
-Только **нативный ETH** в расчёте, никаких ERC-20: эмитент токена может заморозить контракт или адрес
-получателя уже после раскрытия половины, а fee-on-transfer/rebasing ломают точный расчёт сумм — и
-неточность после раскрытия половины необратима. Токен обменивается на ETH **до** эскроу (в той же
-транзакции). Токены, случайно оказавшиеся на эскроу, контракт **не принимает в расчёт** и никогда не
-двигает сам: их можно только вернуть внёсшему `rescueToken` после закрытия.
+Only **native ETH** in settlement, no ERC-20: a token issuer can freeze the contract or the recipient's
+address after the half is revealed, while fee-on-transfer/rebasing tokens break exact amount accounting - and
+an inaccuracy after the half is revealed is irreversible. A token is exchanged for ETH **before** the escrow (in the same
+transaction). Tokens that accidentally end up on the escrow are **not accounted for** by the contract and it never moves
+them itself: they can only be returned to the depositor with `rescueToken` after closing.
 
-## Комиссия: неизменяемая, но комиссия
+## The fee: immutable, but a fee
 
-С 2026-09-27 эскроу удерживает комиссию ArrakisSwap. Форма выбрана так, чтобы **атомарность не пострадала,
-а неудачная сделка не стоила ничего**: эскроу принимает `amount + fee`, `claim()` отдаёт `amount`
-забирающему и `fee` получателю комиссии, `refund()` возвращает ВСЁ внёсшему. Комиссия берётся с той
-стороны, которая вносит ETH, - в покупке XMR это пользователь, в продаже XMR нода-провайдер; в обоих
-случаях это один и тот же `locker`.
+Since 2026-09-27 the escrow withholds the ArrakisSwap fee. The shape was chosen so that **atomicity does not suffer
+and a failed deal costs nothing**: the escrow takes `amount + fee`, `claim()` gives `amount`
+to the claimer and `fee` to the fee recipient, `refund()` returns EVERYTHING to the depositor. The fee is taken from the side
+that deposits ETH - the user in a buy of XMR, the provider node in a sell of XMR; in both
+cases it is the same `locker`.
 
-| Что | Где | Как задаётся |
+| What | Where | How it is set |
 |---|---|---|
-| ставка в базисных пунктах | эскроу, `feeBps` ИЗ УСЛОВИЙ ОРДЕРА | подписана в котировке; потолок `MAX_FEE_BPS = 200` (2%) - ЕДИНСТВЕННАЯ константа, в эскроу |
-| получатель | эскроу, `feeRecipient` ИЗ УСЛОВИЙ ОРДЕРА | подписан в котировке; зачисляется ему в кассу |
-| величина в wei | эскроу, `fee` ИЗ УСЛОВИЙ ОРДЕРА | `amount * feeBps / 10000`, округление ВНИЗ; сверяется с формулой при рождении |
-| реестр мейкеров | эскроу, `registry` ИЗ УСЛОВИЙ ОРДЕРА | входит в `termsHash`; `providerOf(quoteKey)` сверяется с провайдером |
-| адрес кассы | фабрика, `feeVault()` | фабрика заводит её сама; пользователь её не выбирает |
+| the rate in basis points | the escrow, `feeBps` FROM THE ORDER CONDITIONS | signed in the quote; the cap `MAX_FEE_BPS = 200` (2%) is the ONLY constant, in the escrow |
+| the recipient | the escrow, `feeRecipient` FROM THE ORDER CONDITIONS | signed in the quote; it is credited to them in the cashier |
+| the value in wei | the escrow, `fee` FROM THE ORDER CONDITIONS | `amount * feeBps / 10000`, rounded DOWN; checked against the formula at birth |
+| the maker registry | the escrow, `registry` FROM THE ORDER CONDITIONS | part of `termsHash`; `providerOf(quoteKey)` is checked against the provider |
+| the cashier address | the factory, `feeVault()` | the factory mints it itself; the user does not choose it |
 
-Почему `claim`, а не фондирование: в варианте «взять сразу» (`msg.value == amount + fee`, комиссия нам
-сразу) провалившийся обмен стоил бы внёсшему 0.3% ни за что, а возврат отдавал бы только `amount`.
-Здесь фондирование и расчёт — та же одна транзакция, что двигает ETH, поэтому атомарность сохранена, а
-комиссия удерживается только за состоявшуюся сделку.
+Why `claim` rather than funding: in the "take at once" variant (`msg.value == amount + fee`, the fee ours
+immediately) a failed swap would cost the depositor 0.3% for nothing, and the refund would give back only `amount`.
+Here funding and settlement are the same single transaction that moves the ETH, so atomicity is preserved and the
+fee is withheld only for a completed deal.
 
-Почему получателя задаёт ФАБРИКА, а не создатель ордера: `createOrder` вызывается кем угодно, и с
-параметром-получателем комиссию обнулили бы одним ордером. Свойство «нет owner'а и нет admin-функций»
-при этом сохраняется: поля неизменяемы и меняются только вместе с новым деплоем фабрики.
+Why the FACTORY sets the recipient rather than the order creator: `createOrder` is called by anyone, and with a
+recipient parameter the fee could be zeroed with a single order. The property "no owner and no admin functions"
+is preserved: the fields are immutable and change only together with a new factory deployment.
 
-**Комиссия входит в слепок условий** (`termsHash`): обе стороны подписывают одну и ту же величину, поэтому
-подсунуть её после подписи нельзя. Отсюда же - контроль: `fee` и `feeRecipient` читаются из цепи вместе с
-остальным состоянием ордера (`rfq/chainOrder.mjs`).
+**The fee is part of the conditions digest** (`termsHash`): both sides sign the same value, so it cannot be slipped in
+after signing. Hence the control too: `fee` and `feeRecipient` are read from the chain together with the rest of the
+order state (`rfq/chainOrder.mjs`).
 
-**`rescueStrayEth()` больше не сметает комиссию.** До этой правки он забирал ЛЮБОЙ лишний баланс и отдавал
-его внёсшему, то есть на закрытом ордере подарил бы ему удержанную комиссию. Теперь комиссия вычитается из
-того, что считается «лишним»: вносившему уходит только то, что пришло помимо обычных путей. Правило
-«спасательные функции платят только `locker`у и только после закрытия» не изменилось.
+**`rescueStrayEth()` no longer sweeps away the fee.** Before this change it took ANY surplus balance and gave it
+to the depositor, that is, on a closed order it would have gifted them the withheld fee. Now the fee is subtracted from
+what counts as "surplus": the depositor receives only what arrived besides the usual paths. The rule
+"rescue functions pay only the `locker` and only after closing" is unchanged.
 
-## Сроков два, и окна не пересекаются
+## There are two deadlines, and the windows do not overlap
 
-* `readyBy` — до него `locker` отмечает `ready` («XMR вижу»). Это **флаг, а не путь денег**: он ничего
-  не платит. Ложная отметка вредит тому, кто её поставил.
-* `t1` — до него `claim` разрешён и **только при поставленном `ready`**; с `t1` `claim` запрещён, а
-  `refund` открыт тому, кто предъявит половину `locker`.
+* `readyBy` - before it the `locker` marks `ready` ("I see the XMR"). This is a **flag, not a money path**: it pays
+  nothing. A false mark harms whoever set it.
+* `t1` - before it `claim` is allowed and **only with `ready` set**; from `t1` `claim` is forbidden, while
+  `refund` is open to whoever presents the `locker`'s half.
 
-Конструктор требует `t1 > readyBy` (`:171`), поэтому окна `claim` и `refund` не пересекаются ни в одну
-секунду: гонки «кто успел» из прежней схемы (`t0`/`t1`) здесь нет.
+The constructor requires `t1 > readyBy` (`:171`), so the `claim` and `refund` windows do not overlap by a single
+second: the "who got there first" race of the previous scheme (`t0`/`t1`) is gone.
 
-Без отметки после `readyBy` **возврат открыт сразу** (решение 30.09.2026; раньше здесь была мёртвая зона):
-`claim` не пройдёт (`NotReady`), а `refund`
-тоже (`TooEarly`). Это не недосмотр, а цена защиты: контракт не видит Monero, поэтому право забора
-открывает не время, а подтверждение внёсшего — иначе забирающий мог бы взять ETH, не отправив ни
-аттома XMR (`.hermes/docs/27-half-release-by-settlement.md`).
+Without a mark after `readyBy` **the refund is open immediately** (decision of 2026-09-30; there used to be a dead zone here):
+`claim` will not go through (`NotReady`), and
+`refund` will not either (`TooEarly`). This is not an oversight but the price of the protection: the contract cannot
+see Monero, so the right to claim is opened not by time but by the depositor's confirmation - otherwise the claimer could take the ETH
+without sending a single atom of XMR (`.hermes/docs/27-half-release-by-settlement.md`).
 
-## Спасение лишнего: почему только после закрытия и почему всегда внёсшему
+## Rescuing surplus: why only after closing and why always to the depositor
 
-Деньги на эскроу могут оказаться **помимо обычных путей**: принудительный перевод в обход `fund`
-(`selfdestruct` чужого контракта), случайный перевод ETH, перевод токенов прямо на адрес эскроу.
-Своего `receive()`/`fallback()` у контракта нет, поэтому обычным переводом ETH туда не отправить, — но
-способы обойти обычный путь существуют, и раньше такое попадало на контракт «навсегда».
+Money can end up on the escrow **beyond the usual paths**: a forced transfer bypassing `fund`
+(another contract's `selfdestruct`), an accidental ETH transfer, a token transfer straight to the escrow address.
+The contract has no `receive()`/`fallback()`, so a regular ETH transfer cannot be sent there - but
+ways to bypass the usual path exist, and previously such money stayed on the contract "forever".
 
-**Ограждение одно и то же в обоих путях:** `if (!claimed && !refunded) revert NotClosed();` (`:278`,
-`:315`). Пока ордер открыт, деньги двигают ровно два пути — `claim` и `refund`, — и каждый из них
-публикует половину. Забрать внесённое в обход нельзя: иначе вносивший получил бы ETH назад и всё равно
-предъявил бы свою половину за XMR, а `refund` ещё и публикует половину внёсшего — без этой публикации
-Monero-нога теряет гарантию, что внесший получит свои XMR. Тест `testRescueRefusedWhileOrderIsOpen`
-проверяет, что «обобрать забирающего» не выходит: пока ордер открыт и `ready` стоит, лишний ETH
-достаётся забирающему вместе со всей суммой его расчёта.
+**The guard is the same in both paths:** `if (!claimed && !refunded) revert NotClosed();` (`:278`,
+`:315`). While the order is open, money is moved by exactly two paths - `claim` and `refund` - and each of them
+publishes a half. What was deposited cannot be taken outside them: otherwise the depositor would get the ETH back and still
+present their half for the XMR, while `refund` also publishes the depositor's half - without that publication
+the Monero leg loses the guarantee that the depositor will get their XMR. The test `testRescueRefusedWhileOrderIsOpen`
+checks that "robbing the claimer" fails: while the order is open and `ready` is set, surplus ETH
+goes to the claimer together with the whole amount of their settlement.
 
-**Получателя вызывающий не выбирает.** В обеих функциях получатель зашит — `locker`, тот, кто вносил
-ETH. Ни в одной из них нет параметра-адресата, поэтому перенаправить чужое вызывающий не может.
-Вызывать вправе кто угодно (как и `refund`) — по той же причине: иначе того, кому причитается, можно
-заморозить, просто не вызывая функцию.
+**The caller does not choose the recipient.** In both functions the recipient is hard-wired - `locker`, the one who deposited
+ETH. Neither has a destination-address parameter, so the caller cannot redirect someone else's money.
+Anyone may call (like `refund`) - for the same reason: otherwise the one who is owed could be
+frozen simply by not calling the function.
 
-**Политика заказчика: и ETH, и токены уходят ВНЁСШЕМУ.** После `claim` ETH уже ушли забирающему,
-поэтому случайно оказавшееся здесь получает `locker`; после `refund` — тем более он. Для токенов это
-означает, что **присланные третьим лицом токены получает внёсший ETH, а не отправитель**: ERC-20 не
-сообщает, кто перевёл средства, поэтому «вернуть тому, кто прислал» контракт знать не может — это
-ограничение стандарта, а не недоработка. Оба исхода закреплены тестами
+**The customer's policy: both ETH and tokens go to the DEPOSITOR.** After `claim` the ETH has already gone to the claimer,
+so whatever accidentally ended up here goes to the `locker`; after `refund` - all the more so. For tokens this
+means that **tokens sent by a third party go to the ETH depositor, not to the sender**: ERC-20 does not
+report who transferred the funds, so "return to whoever sent them" is something the contract cannot know - this is a
+limitation of the standard, not an oversight. Both outcomes are pinned by tests
 (`testRescueAfterClaimGoesToLocker`, `testRescueAfterRefundGoesToLocker`,
 `testTokenRescueAfterCloseGoesToLocker`).
 
-**Токенный путь проверяет ответы, иначе ошибка выглядела бы успехом.** Адрес без кода или `address(0)`
-— `BadToken` (опечатка в адресе не должна выглядеть успехом); баланс читается `staticcall`
-(`balanceOf(address)` = `0x70a08231`) и обязан быть ровно одним словом, иначе тоже `BadToken`; ноль —
-`NothingToRescue`; перевод идёт `call` (`transfer(address,uint256)` = `0xa9059cbb`), и **`false` в
-ответе — отказ** (`TransferFailed`), а пустой ответ — не отказ (так ведут себя токены, не возвращающие
-`bool`). Вызовы низкоуровневые осознанно: у контракта ноль внешних зависимостей, объявлять
-`interface IERC20` нечем — именно на выдуманных интерфейсах аудит ловил ошибки в других местах.
+**The token path checks the answers, otherwise an error would look like success.** An address without code or `address(0)`
+- `BadToken` (a typo in the address must not look like success); the balance is read with `staticcall`
+(`balanceOf(address)` = `0x70a08231`) and must be exactly one word, otherwise also `BadToken`; zero -
+`NothingToRescue`; the transfer goes through `call` (`transfer(address,uint256)` = `0xa9059cbb`), and **`false` in
+the answer is a refusal** (`TransferFailed`), while an empty answer is not a refusal (that is how tokens that do not return
+`bool` behave). The calls are low-level deliberately: the contract has zero external dependencies, and there is nothing to
+declare an `interface IERC20` with - it was exactly on invented interfaces that the audit caught errors elsewhere.
 
-**Повторный вход отдельной защиты не требует и не имеет.** Состояние ордера спасательные функции не
-меняют вовсе, получатель зашит, а сумма (баланс ETH или токена) прочитана до перевода: к моменту
-повторного входа переводить уже нечего (`NothingToRescue`), а в токенном пути — и подавно. Модификатора
-`nonReentrant` у контракта нет, и здесь он не нужен по существу, а не «пока не добавили».
+**Reentry needs no separate protection and has none.** The rescue functions do not change the order
+state at all, the recipient is hard-wired, and the amount (the ETH or token balance) was read before the transfer: by the time of
+reentry there is nothing left to transfer (`NothingToRescue`), and in the token path - even more so. The contract has no
+`nonReentrant` modifier, and here it is not needed on the merits, rather than "not added yet".
 
-## Честные ограничения — названы кодом, не спрятаны
+## Honest limitations - named by the code, not hidden
 
-* **Контракт не видит Monero.** «Вторая сторона залочила XMR» для него непроверяемо, оракула здесь
-  нет и не будет. Связь половины с адресом подтверждает доказательство DLEQ, которое считает сторона,
-  которая рискует, **до** своего действия (доки 20 §12, 27 §10, 28); контракт — не арбитр корректности
-  половины, а машина неизменяемых правил.
-* **`refund` требует половину внёсшего.** «Кто угодно» означает «кто угодно с половиной»: у сторожа её
-  нет и быть не должно, поэтому сторож может увидеть открывшееся окно, а подписать возврат — только
-  владелец половины (`.hermes/docs/24-watchtower.md` §1).
-* **Получатель, который не принимает ETH, останавливает расчёт.** Перевод — обычный `call` с проверкой
-  `ok` (`:242-243`, `:260-261`), pull-схемы нет. Для смарт-кошелька требование «уметь принимать ETH»
-  надо проверять до создания ордера. Покрыто тестом `testRefusingRecipientStopsClaim`.
-* **Спасательные функции — последний выход, а не рабочий путь.** Пока ордер открыт, они не помогают
-  вовсе (так и задумано), а `rescueStrayEth` без остатка и `rescueToken` без токенов отказывают
-  (`NothingToRescue`). Если ордер не закрылся **никогда**, лишнее на контракте остаётся: закрыть ордер
-  можно только `claim`/`refund`, а `refund` требует половину внёсшего.
-* **`termsHash` не покрывает точку просмотра внёсшего** (`edViewPointLocker`, `:91`): в формуле
-  (`:344-348`) её нет, хотя поле входит в ордер и влияет на адрес Monero. Кто полагается только на
-  `termsHash`, это поле не проверяет — сверять его надо отдельно. Ждёт решения по контракту.
-* **Верхних границ у контракта нет:** сумма любая, сроки в прошлом допускаются. Их держит клиент
-  (`www/js/evm/escrow.js:orderTerms`, pre-sign guards), контракт защищает деньги, но не защищает от
-  глупого ордера.
+* **The contract cannot see Monero.** "The second side has locked XMR" is unverifiable for it; there is no oracle here
+  and there will not be. The tie of the half to the address is confirmed by a DLEQ proof computed by the side
+  that carries the risk, **before** acting (docs 20 §12, 27 §10, 28); the contract is not an arbiter of the half's
+  correctness but a machine of immutable rules.
+* **`refund` requires the depositor's half.** "Anyone" means "anyone with the half": the watchtower does not have it
+  and must not, so the watchtower can see the window open, but only the owner of the half can sign the refund
+  (`.hermes/docs/24-watchtower.md` §1).
+* **A recipient that does not accept ETH halts settlement.** The transfer is a regular `call` with an
+  `ok` check (`:242-243`, `:260-261`); there is no pull scheme. For a smart wallet the requirement "must be able to accept ETH"
+  must be checked before creating the order. Covered by `testRefusingRecipientStopsClaim`.
+* **The rescue functions are a last resort, not a working path.** While the order is open they do not help
+  at all (by design), and `rescueStrayEth` with no surplus and `rescueToken` with no tokens refuse
+  (`NothingToRescue`). If an order **never** closes, the surplus stays on the contract: an order can be closed
+  only by `claim`/`refund`, and `refund` requires the depositor's half.
+* **`termsHash` does not cover the depositor's view point** (`edViewPointLocker`, `:91`): it is not in the formula
+  (`:344-348`), although the field is part of the order and affects the Monero address. Whoever relies only on
+  `termsHash` does not check this field - it must be compared separately. Awaiting a decision on the contract.
+* **The contract has no upper bounds:** any amount, deadlines in the past are allowed. The client holds them
+  (`www/js/evm/escrow.js:orderTerms`, pre-sign guards); the contract protects the money, but not against a
+  foolish order.
 
-**Починено (было дырой, найденной аудитом).** `fund()` (`:206-212`) раньше смотрел только на `funded` и
-не замечал `claimed`/`refunded`, а `refund()` не требует `funded`. Пары хватало, чтобы внести ETH в уже
-закрытый ордер: возврат на незафондированном ордере закрывал его («возврат нуля»), после чего внесение
-принималось — и деньги **запирались**, потому что `claim` и `refund` отвергались флагом `AlreadyClosed`,
-а `ready` на закрытом ордере не встаёт. Теперь `fund` отвергает закрытый ордер (`:208`), причём
-проверка состояния стоит раньше проверки суммы, чтобы причина называлась точно (`AlreadyClosed`, а не
-`WrongAmount`). Поведение закреплено тестом `testFundRefusesClosedOrder`, и починка требует передеплоя.
+**Fixed (it was a hole found by the audit).** `fund()` (`:206-212`) used to look only at `funded` and
+not notice `claimed`/`refunded`, while `refund()` does not require `funded`. That pair was enough to deposit ETH into an already
+closed order: a refund on an unfunded order closed it ("a refund of zero"), after which a deposit was accepted - and the money was **locked**,
+because `claim` and `refund` were rejected by the `AlreadyClosed` flag, and `ready` is not set on a closed order.
+Now `fund` rejects a closed order (`:208`), and the state check comes before the amount check, so the reason is named precisely (`AlreadyClosed`, not
+`WrongAmount`). The behaviour is pinned by `testFundRefusesClosedOrder`, and the fix requires a redeploy.
 
-## Тесты
+## Tests
 
 ```bash
-forge test --root mvp/contracts      # 41 тест
-npm run test:contracts               # то же через npm
-npm test                             # прогонит и это, если forge есть в PATH
+forge test --root mvp/contracts      # 41 tests
+npm run test:contracts               # the same via npm
+npm test                             # will run this too, if forge is in PATH
 ```
 
-Что покрыто: условия ордера (нулевое обязательство, нулевые точки, включая точку просмотра,
-`claimer == locker`, нулевая сумма, совпавшие и перевёрнутые сроки — отвергаются), точная сумма взноса,
-запрет второго взноса, `markReady` только внёсшим и только в своём окне, **`markReady` до внесения
-денег**, `claim` верной/неверной половиной, `claim` без `ready`, `claim` после `t1` и **ровно в момент
-`t1`**, `refund` до `t1` (никем, включая внёсшего) и после `t1` (кем угодно, но деньги уходят `locker`у,
-а не вызывающему), невозможность второго вывода, повторный вход (`ReentrantClaimer`), получатель,
-отказывающийся принимать ETH, **внесение в уже закрытый ордер отвергается**, предсказание адреса
-фабрикой, стабильность `termsHash`, и девять проверок спасения: отказ на открытом ордере (ETH и
-токены), уход ETH и токенов `locker`у после `claim` и после `refund`, «нечего спасать», адрес без кода
-и `address(0)` для токена, лгущий токен (`transfer` вернул `false`) и токен без `transfer`, а также
-комиссия: `amount + fee` в `fund` (и отказ на `amount` без комиссии), получатель получает ровно `fee`,
-забирающий - ровно `amount`, возврат отдаёт `amount + fee` ЦЕЛИКОМ, `rescueStrayEth` не отдаёт комиссию
-внёсшему, фабрика отвергает ставку выше потолка, `feeFor` считает вниз и совпадает с `fee` ордера.
+What is covered: the order conditions (a zero commitment, zero points including the view point,
+`claimer == locker`, a zero amount, coinciding and swapped deadlines - all rejected), the exact deposit amount,
+the ban on a second deposit, `markReady` only by the depositor and only in their own window, **`markReady` before the money is deposited**,
+`claim` with the right/wrong half, `claim` without `ready`, `claim` after `t1` and **exactly at `t1`**,
+`refund` before `t1` (by nobody, including the depositor) and after `t1` (by anyone, but the money goes to the `locker`,
+not the caller), the impossibility of a second withdrawal, reentry (`ReentrantClaimer`), a recipient that
+refuses to accept ETH, **a deposit into an already closed order is rejected**, address prediction by the
+factory, the stability of `termsHash`, and nine rescue checks: a refusal on an open order (ETH and
+tokens), ETH and tokens going to the `locker` after `claim` and after `refund`, "nothing to rescue", an address without code
+and `address(0)` for a token, a lying token (`transfer` returned `false`) and a token without `transfer`, plus the
+fee: `amount + fee` in `fund` (and a refusal on `amount` without the fee), the recipient receiving exactly `fee`,
+the claimer exactly `amount`, the refund returning `amount + fee` IN FULL, `rescueStrayEth` not giving the fee
+to the depositor, the factory rejecting a rate above the cap, `feeFor` rounding down and matching the order's `fee`.
 
-Токены для этих проверок объявлены **в самом файле тестов** (`TestToken`, `LyingToken`,
-`TokenWithoutTransfer`) — как и чит-коды, без внешних библиотек.
+The tokens for these checks are declared **in the test file itself** (`TestToken`, `LyingToken`,
+`TokenWithoutTransfer`) - like the cheat codes, without external libraries.
 
-**Контрольный эксперимент** (правило проекта: защита считается проверенной только если есть прогон,
-который её ломает). Мутанты прогнаны на **копиях** контракта во временном каталоге (`forge 1.8.1`), в
-дерево не попала ни одна копия; контрольный прогон немодифицированной копии — `33 passed; 0 failed`:
+**A control experiment** (a project rule: a guard counts as verified only if there is a run
+that breaks it). The mutants were run on **copies** of the contract in a temporary directory (`forge 1.8.1`); not a single
+copy entered the tree; the control run of the unmodified copy is `33 passed; 0 failed`:
 
-| сломано в копии | прогон | упавшие тесты |
+| broken in the copy | run | failing tests |
 |---|---|---|
-| снят `if (!claimed && !refunded) revert NotClosed();` в `rescueStrayEth` (`:278`) | `32 passed; 1 failed` | `testRescueRefusedWhileOrderIsOpen` |
-| снят он же в `rescueToken` (`:315`) | `32 passed; 1 failed` | `testTokenRescueRefusedWhileOrderIsOpen` |
-| снят он в **обоих** путях сразу | `31 passed; 2 failed` | оба теста выше |
-| снят `if (claimed || refunded) revert AlreadyClosed();` в `fund` (`:208`) | `32 passed; 1 failed` | `testFundRefusesClosedOrder` |
-| убрана проверка `token.code.length` (`:320`) | `32 passed; 1 failed` | `testTokenRescueRejectsNonToken` |
-| убрана проверка `false` в ответе токена (`:336-337`) | `32 passed; 1 failed` | `testTokenRescueRefusesLyingToken` |
-| убрана проверка `code.length` **и** случай с предкомпилированным `0x02` | `33 passed; 0 failed` | **мутант выжил** — этим и доказано, что случай с `0x02` в тесте несёт нагрузку |
+| removed `if (!claimed && !refunded) revert NotClosed();` in `rescueStrayEth` (`:278`) | `32 passed; 1 failed` | `testRescueRefusedWhileOrderIsOpen` |
+| removed the same in `rescueToken` (`:315`) | `32 passed; 1 failed` | `testTokenRescueRefusedWhileOrderIsOpen` |
+| removed it in **both** paths at once | `31 passed; 2 failed` | both tests above |
+| removed `if (claimed || refunded) revert AlreadyClosed();` in `fund` (`:208`) | `32 passed; 1 failed` | `testFundRefusesClosedOrder` |
+| removed the `token.code.length` check (`:320`) | `32 passed; 1 failed` | `testTokenRescueRejectsNonToken` |
+| removed the `false` check on the token's answer (`:336-337`) | `32 passed; 1 failed` | `testTokenRescueRefusesLyingToken` |
+| removed the `code.length` check **and** the precompiled `0x02` case | `33 passed; 0 failed` | **the mutant survived** - which proves the `0x02` case in the test carries weight |
 
-Последняя строка — не брак, а измерение: без проверки кода адрес предкомпилированного контракта
-(SHA-256 отвечает 32 байтами, не имея кода вовсе) прошёл бы как «токен», и только эта проверка в тесте
-отличает рабочую защиту от её отсутствия. Прежние мутанты (снятый `NotFunded` в `markReady`, сужение
-окна `claim`, снятый `AlreadyFunded`) прогнаны ранее и записаны в `.hermes/docs/13-escrow-contract.md`.
+The last row is not a defect but a measurement: without the code check, the address of a precompiled contract
+(SHA-256 answers with 32 bytes while having no code at all) would pass as a "token", and only that check in the test
+tells a working guard from its absence. Earlier mutants (the removed `NotFunded` in `markReady`, a narrowed
+`claim` window, the removed `AlreadyFunded`) were run earlier and recorded in `.hermes/docs/13-escrow-contract.md`.
 
-## Порядок деплоя: что считается успехом
+## The deployment order: what counts as success
 
-0. **Комиссия задаётся ПРИ ДЕПЛОЕ, а не после.** Скрипт читает `FEE_RECIPIENT` (обязателен) и `FEE_BPS`
-   (по умолчанию 30 = 0.30%) из окружения:
+0. **The fee is set AT DEPLOYMENT, not after.** The script reads `FEE_RECIPIENT` (mandatory) and `FEE_BPS`
+   (default 30 = 0.30%) from the environment:
 
    ```bash
    PRIVATE_KEY=... FEE_RECIPIENT=0x... FEE_BPS=30 forge script mvp/contracts/script/Deploy.s.sol \
      --rpc-url <rpc> --broadcast
    ```
 
-   Без `FEE_RECIPIENT` деплой не пройдёт вовсе (переменная читается строго, пустой адрес не подставляется).
-   Поменять ставку или кошелёк после развёртывания нельзя ничем: у фабрики и эскроу нет владельца. Смена
-   ставки - это новый деплой фабрики и миграция, поэтому опечатку ловят здесь.
-   ЗАМЕНЕНО 2026-09-27 для роутера: у него ставка ИЗМЕНЯЕМА (`setFee`, потолок тот же), а ролей две -
-   владелец (`FEE_OWNER`) и забирающий кассу (`FEE_WITHDRAWER`). Совпадать они МОГУТ (контракт этого не
-   запрещает), но разные лучше: кассу выводят регулярно, а значит её ключ поневоле горячий.
-   Неизменяемая фабрика остаётся вариантом: `DEPLOY_IMMUTABLE_FACTORY=1`.
-1. `npm run admin:deploy-contract` — сначала сухой прогон, потом `--broadcast`. Инструмент сам откажет, если
-   дерево не на `main`, `main` отстал от `origin/main` или в `mvp/contracts` есть незакоммиченные правки
-   (осознанный обход — `--any-branch`, он печатается предупреждением).
-2. После отправки — `npm run check:deployed` (для конкретного коммита `--ref=<коммит>`): он сравнивает код в
-   сети со сборкой дерева и даёт код 0 только если это тот же код (расхождение ровно в metadata-подписи
-   сборки допускается с явной оговоркой), иначе — код 1 и «РАЗВЁРНУТ НЕ ЭТОТ КОД».
-3. Развёртывание объявляется успешным только с выводом `check:deployed` на руках: из какого коммита собран
-   код в сети, инструмент не выясняет — он отвечает лишь на вопрос «совпадает ли он со сборкой здесь».
+   Without `FEE_RECIPIENT` the deployment will not proceed at all (the variable is read strictly; an empty address is not substituted).
+   The rate or the wallet cannot be changed after deployment by any means: the factory and the escrow have no owner. Changing the
+   rate means a new factory deployment and a migration, so a typo is caught here.
+   REPLACED 2026-09-27 for the router: its rate is MUTABLE (`setFee`, same cap), and there are two roles -
+   the owner (`FEE_OWNER`) and the cashier withdrawer (`FEE_WITHDRAWER`). They MAY coincide (the contract does not
+   forbid it), but different is better: the cashier is withdrawn from regularly, so its key is inevitably hot.
+   The immutable factory remains an option: `DEPLOY_IMMUTABLE_FACTORY=1`.
+1. `npm run admin:deploy-contract` - first a dry run, then `--broadcast`. The tool itself refuses if the
+   tree is not on `main`, `main` is behind `origin/main`, or there are uncommitted changes in `mvp/contracts`
+   (a deliberate bypass is `--any-branch`, and it is printed as a warning).
+2. After sending - `npm run check:deployed` (for a specific commit use `--ref=<commit>`): it compares the code on
+   the chain with the tree's build and returns 0 only if it is the same code (a difference exactly in the build's metadata
+   signature is allowed with an explicit caveat), otherwise - 1 and "A DIFFERENT CODE IS DEPLOYED".
+3. A deployment is declared successful only with the output of `check:deployed` in hand: from which commit the
+   code on the chain was built is not something the tool determines - it answers only the question "does it match the build here".
 
-## Что дальше
+## What is next
 
-1. **СОСТОЯЛОСЬ 27.09.2026:** роутер с комиссией развёрнут (`0x9f856cd9c14fd9493961473b804039b09a4012ef`,
-   высота 313597131, ставка 30 bps), исходник опубликован на Arbiscan. `termsHash` с точкой просмотра
-   (`edViewPointLocker`) - тоже в сети: сверка развёрнутого кода говорила «совпадает полностью» на сборке
-   `main`. Порядок процедуры - `.hermes/docs/52-fee-router.md`, раздел 9.
-2. **РАЗВЁРНУТО 30.09.2026:** `0xEa619bDC78989627093B7830990367B2ECE52CE5`, высота 314309038,
-   транзакция `0x07ddb118c16639785d0055cfb5e28457f33f0c1e8323ea37d421c8abdfcec767`, код 8143 байта,
-   keccak256 `0xccea61496fbaf66a668a08d0ee8566b61dbed0746038e3382a75d897f747bc5e`. Внесены все три правки:
-   убраны `fund()` и `createOrder`, потолок ставки понижен до 300 bps (3%), снято объявление `NotClaimer`.
-   Проверено чтением цепи: `MAX_FEE_BPS()` = 300, `feeBps()` = 30, селекторов `fund()` и `createOrder` в
-   коде НЕТ, `createOrderAndFund` и `claim` есть. Разбор - `.hermes/docs/55-redeploy-pending.md`.
-3. **РАЗВЁРНУТО 30.09.2026 (второе развёртывание):** `0xaEB1c0455C76551dcEb2E6B1245B65F0458b0aE8`, высота 314323871,
-   транзакция `0x7a88c0249867b76b11c6cb678e6092fdc19404b51540a64c5fd03f5a32f74826`, код 8223 байта, keccak256 `0x90f26f641b48a2a630463195d4429b0818d29187563e09711a40811fcf08a0ba`. Внесён **ранний возврат в мёртвой зоне**:
-   если отметки нет, `refund` разрешён сразу после `readyBy`. Проверено чтением: `check:deployed` по этому
-   адресу отвечает «код в сети - это эта сборка», то есть ранний возврат В СЕТИ. Прежний роутер
-   `0xEa619bDC78989627093B7830990367B2ECE52CE5` (высота 314309038) выведен. Разбор - `.hermes/docs/55-redeploy-pending.md`.
-4. **Тесты на ветки, которых больше не бывает:** пункт про «отправляем весь баланс» закрыт устройством -
-   ордер рождается ровно с `amount + fee`, других путей внесения нет, а принудительно присланное
-   покрыто тестом спасения на открытом ордере.
-4. Адапторная подпись в расчёте (`.hermes/docs/28-adaptor-note.md`): мусорная половина перестала бы
-   расчётываться вовсе. Решение не принято, кода нет - и это ОПЦИЯ, а не требование: без неё защита
-   держится проверками перед подписью.
+1. **DONE 27.09.2026:** the router with the fee was deployed (`0x9f856cd9c14fd9493961473b804039b09a4012ef`,
+   height 313597131, rate 30 bps), the source was published on Arbiscan. `termsHash` with the view point
+   (`edViewPointLocker`) is on the chain too: the deployed-code comparison said "matches fully" on the `main` build.
+   The procedure - `.hermes/docs/52-fee-router.md`, section 9.
+2. **DEPLOYED 30.09.2026:** `0xEa619bDC78989627093B7830990367B2ECE52CE5`, height 314309038,
+   transaction `0x07ddb118c16639785d0055cfb5e28457f33f0c1e8323ea37d421c8abdfcec767`, code 8143 bytes,
+   keccak256 `0xccea61496fbaf66a668a08d0ee8566b61dbed0746038e3382a75d897f747bc5e`. All three changes were made:
+   `fund()` and `createOrder` were removed, the rate cap was lowered to 300 bps (3%), and the `NotClaimer` declaration was removed.
+   Verified by reading the chain: `MAX_FEE_BPS()` = 300, `feeBps()` = 30, there are NO selectors for `fund()` and
+   `createOrder` in the code, while `createOrderAndFund` and `claim` are present. Analysis - `.hermes/docs/55-redeploy-pending.md`.
+3. **DEPLOYED 30.09.2026 (a second deployment):** `0xaEB1c0455C76551dcEb2E6B1245B65F0458b0aE8`, height 314323871,
+   transaction `0x7a88c0249867b76b11c6cb678e6092fdc19404b51540a64c5fd03f5a32f74826`, code 8223 bytes, keccak256 `0x90f26f641b48a2a630463195d4429b0818d29187563e09711a40811fcf08a0ba`. An **early refund in the dead zone** was added:
+   if there is no mark, `refund` is allowed right after `readyBy`. Verified by reading: `check:deployed` at that
+   address answers "the code on the chain is this build", that is, the early refund IS ON THE CHAIN. The previous router
+   `0xEa619bDC78989627093B7830990367B2ECE52CE5` (height 314309038) was withdrawn. Analysis - `.hermes/docs/55-redeploy-pending.md`.
+4. **Tests for branches that no longer exist:** the item about "sending the whole balance" is closed by construction -
+   the order is born with exactly `amount + fee`, there are no other deposit paths, and a forced transfer is
+   covered by a rescue test on an open order.
+5. An adaptor signature in settlement (`.hermes/docs/28-adaptor-note.md`): a garbage half would stop
+   settling at all. No decision has been made, there is no code - and it is an OPTION, not a requirement: without it the protection
+   rests on the pre-sign checks.
+

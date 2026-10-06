@@ -1,0 +1,1808 @@
+// SPDX-License-Identifier: MIT
+pragma solidity ^0.8.24;
+
+import {NinseiEscrow} from "../NinseiEscrow.sol";
+import {NinseiEscrowFactory} from "../NinseiEscrowFactory.sol";
+import {NinseiFeeVault} from "../NinseiFeeVault.sol";
+import {NinseiMakerRegistry} from "../NinseiMakerRegistry.sol";
+import {OrderQuote} from "../OrderQuote.sol";
+
+/// @dev A minimal Foundry cheat-code interface. Declared here rather than taken from forge-std, deliberately:
+/// the "zero dependencies" rule applies to the tests too - an extra submodule in the repository is not needed.
+interface Vm {
+    function deal(address who, uint256 amount) external;
+    function warp(uint256 timestamp) external;
+    function prank(address who) external;
+    /// @dev Needed where what matters is not "it reverted" but the EXACT reason for the refusal.
+    function expectRevert(bytes4 selector) external;
+    /// @dev A quote signature in the test: the maker key, the EIP-712 digest -> (v, r, s). This is the
+    /// exact return order Foundry uses.
+    function sign(uint256 privateKey, bytes32 digest) external pure returns (uint8 v, bytes32 r, bytes32 s);
+    /// @dev The key's address. Needed so the address is not printed next to the key and the two cannot drift apart.
+    function addr(uint256 privateKey) external pure returns (address);
+}
+
+/// @dev A REGISTRY STAND-IN: answers `providerOf(key)` and nothing else. The escrow does not "know" registries,
+/// so in the checks it talks to this contract exactly as it would to a real one: the same single call.
+contract TestRegistry {
+    mapping(address => address) private _providerOf;
+
+    function setProviderOf(address key, address provider) external {
+        _providerOf[key] = provider;
+    }
+
+    function providerOf(address key) external view returns (address) {
+        return _providerOf[key];
+    }
+}
+
+/// @dev The attacker: they are the `claimer`, receive the ETH, and at that moment try to reenter the contract.
+/// A repeated claim must be rejected: nobody may take twice. They are not the key owner - the quote names them,
+/// while a delegated key signs it (see testReentrantClaimerCannotTakeTwice).
+contract ReentrantClaimer {
+    NinseiEscrow public escrow;
+    bytes32 public half;
+    bool public claimAgainReverted;
+    bool private entered;
+
+    function setEscrow(NinseiEscrow escrow_) external {
+        escrow = escrow_;
+    }
+
+    function setHalf(bytes32 half_) external {
+        half = half_;
+    }
+
+    receive() external payable {
+        if (entered) return;
+        entered = true;
+        try escrow.claim(half) {
+            claimAgainReverted = false;
+        } catch {
+            claimAgainReverted = true;
+        }
+    }
+}
+
+/// @dev A recipient that does NOT accept the native asset: neither `receive()` nor `fallback()`.
+/// It checks boundary I9 from the audit and doc 52 §13: the transfer is a `call` with an `ok` check, so such a
+/// recipient halts settlement - if paying them DIRECTLY. That is exactly why the fee goes to the cashier.
+contract RefusingTaker {}
+
+/// @dev A TWIN cashier (#122): it HAS `depositFor`, but the code is different and the call REVERTS. It is exactly
+/// with such a cashier that a depositor broke the maker's `claim`: the failed transaction carried the half in the
+/// calldata, the other side assembled the key and took the XMR, and the ETH was returned via `refund`. The escrow
+/// must reject it by code hash.
+contract RevertingCashier {
+    function depositFor(address) external payable {
+        revert("this cashier always reverts");
+    }
+}
+
+/// @dev A minimal ERC-20 for testing the TOKEN rescue function: exactly what it calls - `balanceOf` and `transfer`.
+/// No external libraries: the tests, like the contract, have zero dependencies.
+contract TestToken {
+    mapping(address => uint256) public balanceOf;
+
+    function mint(address to, uint256 amount) external {
+        balanceOf[to] += amount;
+    }
+
+    function transfer(address to, uint256 amount) external returns (bool) {
+        if (balanceOf[msg.sender] < amount) return false;
+        balanceOf[msg.sender] -= amount;
+        balanceOf[to] += amount;
+        return true;
+    }
+}
+
+/// @dev A token that LIES: `transfer` answers `false` instead of transferring. The rescue must treat that as a
+/// refusal - otherwise it would declare success while sending nothing.
+contract LyingToken {
+    function balanceOf(address) external pure returns (uint256) {
+        return 1 ether;
+    }
+
+    function transfer(address, uint256) external pure returns (bool) {
+        return false;
+    }
+}
+
+/// @dev `balanceOf` exists but `transfer` does not at all: the call hits a missing selector (revert), and that
+/// too is a refusal, not silence.
+contract TokenWithoutTransfer {
+    function balanceOf(address) external pure returns (uint256) {
+        return 1 ether;
+    }
+}
+
+contract NinseiEscrowTest {
+    Vm private constant vm = Vm(address(uint160(uint256(keccak256("hevm cheat code")))));
+
+    /// @dev The provider's (maker's) wallet: also the quote signer in the solo case. The key is the same as in
+    /// tools/check-quote-eip712.mjs, so the vector from there is checked here too.
+    uint256 private constant PROVIDER_PK = 0x59c6995e998f97a5a0044966f0945389dc9e86dae88c7a8412f4603b6b78690d;
+    /// @dev The DEPOSITOR'S BY SIGNATURE key (issue #97, part A): it signs the QUOTE DIGEST, and the factory
+    /// recovers it into `locker`. The key is taken from Anvil's memory - a contour, not money.
+    uint256 private constant DEPOSITOR_PK = 0x5de4111afa1a4b94908f83103eb1f1706367c2e68ca870fc3fb9a804cdab365a;
+    /// @dev A delegated quote key (another pair, also from the format check).
+    uint256 private constant DELEG_PK = 0x8b3a350cf5c34c9194ca85829a2df0ec3153be0318b5e2d3348e872092edffba;
+
+    address payable private constant LOCKER = payable(address(0xA11CE)); // the user in a buy
+    address payable private constant USER = payable(address(0xB0B)); // the user in a sell
+    address payable private constant STRANGER = payable(address(0x5EE));
+    /// @dev The fee recipient. A separate address rather than an order side: otherwise the fee credit could not
+    /// be told apart from the order payout and the check would become meaningless.
+    address payable private constant FEE_TO = payable(address(0xFEE));
+    uint16 private constant FEE_BPS = 30; // 0.30%
+
+    uint256 private constant AMOUNT = 1 ether;
+    /// @dev Surplus that arrived at the escrow BEYOND the usual paths: the rescue functions are checked against it.
+    uint256 private constant EXTRA = 0.1 ether;
+    /// @dev The amount of tokens on the escrow in the token checks (18 decimals, like a regular ERC-20).
+    uint256 private constant TOKEN_AMOUNT = 1_000 ether;
+    uint64 private constant READY_BY = 1_000_000;
+    uint64 private constant T1 = 2_000_000;
+    /// @dev The moment between READY_BY and T1: the CLAIM window. Here a claim is valid even WITHOUT the mark (issue #88).
+    uint64 private constant MID = 1_500_000;
+    /// @dev The quote's validity - IN SECONDS, on the SAME scale as the order deadlines and block.timestamp.
+    /// The contract has one time unit; well past T1.
+    uint64 private constant VALID_UNTIL = 2_000_000_000;
+
+    /// @dev THE HALVES ARE SCALARS, and the commitment is now taken FROM THE POINT `half·G` (#123) rather than from a number.
+    /// The values are small and well below the orders of both groups; they are what is presented in `claim`/`refund`.
+    bytes32 private constant HALF_LOCKER = bytes32(uint256(0x0123456789abcdef));
+    bytes32 private constant HALF_CLAIMER = bytes32(uint256(0xfedcba9876543210));
+    /// @dev The commitments of these halves are `keccak256(x||y)` of their secp256k1 points `half·G`. Computed OUTSIDE
+    /// Solidity (in the node the same points come from `publicHalves`): the test language has nothing to multiply a
+    /// point by a scalar, and the contract can do it only via `ecrecover`. The binding is guarded by the test itself:
+    /// the commitment must open by presenting the half and must NOT open by anything else.
+    bytes32 private constant COMMIT_LOCKER = 0x51f8364c03d3f901c3e9416144057253ee4dcf5795cd0af380dc6b385e2c82e8;
+    bytes32 private constant COMMIT_CLAIMER = 0xa96ba402ae8273e288246a9f6f18350bfffca8a7a803c4302a43f151961aca33;
+    bytes32 private constant PT_LOCKER = keccak256("ed-point-locker");
+    bytes32 private constant PT_CLAIMER = keccak256("ed-point-claimer");
+    /// @dev The locker's VIEW point: without it the claimer cannot assemble the Monero address from the order fields.
+    bytes32 private constant PT_VIEW_LOCKER = keccak256("ed-view-point-locker");
+
+    address private registry;
+    NinseiFeeVault private vault;
+
+    /// @dev The commitment-point for the KNOWN test halves. A separate function so that 40 existing call sites are
+    /// not rewritten: their meaning ("the commitment corresponds to the derived half") is preserved, while the
+    /// formula is now one for the whole project - `keccak256` of the secp256k1 point.
+    function commitOf(bytes32 half) private pure returns (bytes32) {
+        if (half == HALF_LOCKER) return COMMIT_LOCKER;
+        if (half == HALF_CLAIMER) return COMMIT_CLAIMER;
+        revert("no committed point for this half");
+    }
+
+    function providerAddr() private view returns (address) {
+        return vm.addr(PROVIDER_PK);
+    }
+
+    function delegAddr() private view returns (address) {
+        return vm.addr(DELEG_PK);
+    }
+
+    function depositorAddr() private view returns (address) {
+        return vm.addr(DEPOSITOR_PK);
+    }
+
+    function setUp() public {
+        // REGISTRY STAND-IN: a solo maker (provider == their own key) is registered. The escrow asks exactly this
+        // registry, because the registry address is named in the ORDER CONDITIONS, not in a contract setting.
+        registry = address(new TestRegistry());
+        TestRegistry(registry).setProviderOf(providerAddr(), providerAddr());
+        vault = new NinseiFeeVault();
+    }
+
+    // --- assembling the signed quote -------------------------------------------------------
+
+    function mkQuote(
+        address provider_,
+        address quoteKey_,
+        address locker_,
+        address claimer_,
+        uint256 amt,
+        uint256 bps,
+        address recipient_,
+        uint64 validUntil_,
+        uint256 nonce_
+    ) private view returns (OrderQuote.Quote memory q) {
+        q.provider = provider_;
+        q.quoteKey = quoteKey_;
+        q.registry = registry;
+        // THE FEE CASHIER IS PART OF THE SIGNED ORDER CONDITIONS (#103), not a factory setting.
+        q.cashier = address(vault);
+        q.locker = locker_;
+        q.claimer = claimer_;
+        q.amount = amt;
+        q.readyBy = READY_BY;
+        q.t1 = T1;
+        q.salt = keccak256(abi.encodePacked("salt", nonce_));
+        q.commitHalfClaimer = commitOf(HALF_CLAIMER);
+        q.edPointClaimer = PT_CLAIMER;
+        q.chainId = block.chainid;
+        q.feeBps = bps;
+        q.fee = amt * bps / 10000; // the same formula as the contract: amount * bps / 10000, rounded down
+        q.feeRecipient = recipient_;
+        q.validUntil = validUntil_;
+        q.nonce = nonce_;
+    }
+
+    /// @dev A BUY: the provider takes the ETH (they are `claimer`), the user deposits (they are `locker`).
+    function buyQuote(uint256 amt, uint256 bps, address recipient_) private view returns (OrderQuote.Quote memory) {
+        return mkQuote(providerAddr(), providerAddr(), LOCKER, providerAddr(), amt, bps, recipient_, VALID_UNTIL, 1);
+    }
+
+    /// @dev A SELL: the provider deposits the ETH (they are `locker`), the user takes it (they are `claimer`).
+    function sellQuote(uint256 amt, uint256 bps, address recipient_) private view returns (OrderQuote.Quote memory) {
+        return mkQuote(providerAddr(), providerAddr(), providerAddr(), USER, amt, bps, recipient_, VALID_UNTIL, 2);
+    }
+
+    function signWith(OrderQuote.Quote memory q, uint256 pk) private returns (bytes32 r, bytes32 s, uint8 v) {
+        (v, r, s) = vm.sign(pk, OrderQuote.digest(q, address(this), block.chainid));
+    }
+
+    function sign(OrderQuote.Quote memory q) private returns (bytes32 r, bytes32 s, uint8 v) {
+        return signWith(q, PROVIDER_PK);
+    }
+
+    /// @dev A signature UNDER THE DOMAIN OF A SPECIFIC CONTRACT: on the escrow factory, verifyingContract = msg.sender,
+    /// that is, the FACTORY's own address rather than the test's address. Therefore orders created by the factory are
+    /// signed with its address.
+    function signFor(OrderQuote.Quote memory q, address verifyingContract)
+        private
+        returns (bytes32 r, bytes32 s, uint8 v)
+    {
+        (v, r, s) = vm.sign(PROVIDER_PK, OrderQuote.digest(q, verifyingContract, block.chainid));
+    }
+
+    function createWith(OrderQuote.Quote memory q, bytes32 cHL, uint256 value) private returns (NinseiEscrow) {
+        (bytes32 r, bytes32 s, uint8 v) = sign(q);
+        return new NinseiEscrow{value: value}(q, r, s, v, cHL, PT_LOCKER, PT_VIEW_LOCKER);
+    }
+
+    /// @dev The same, but with the refusal caught: `try` requires the `new` call to sit DIRECTLY inside it, so the
+    /// wrapper needs its own function rather than `try createWith(...)`.
+    function tryCreate(OrderQuote.Quote memory q, bytes32 cHL, uint256 value) private returns (bool succeeded) {
+        (bytes32 r, bytes32 s, uint8 v) = sign(q);
+        try new NinseiEscrow{value: value}(q, r, s, v, cHL, PT_LOCKER, PT_VIEW_LOCKER) {
+            succeeded = true;
+        } catch {
+            succeeded = false;
+        }
+    }
+
+    /// @dev A funded BUY at a given rate: the test pays, the locker is LOCKER, the amount follows the rate.
+    function fundedBuy(uint16 bps, address recipient_) private returns (NinseiEscrow) {
+        OrderQuote.Quote memory q = buyQuote(AMOUNT, bps, recipient_);
+        uint256 need = AMOUNT + AMOUNT * bps / 10000;
+        vm.deal(address(this), need);
+        return createWith(q, commitOf(HALF_LOCKER), need);
+    }
+
+    /// @dev A funded SELL: the provider deposits EXACTLY the order amount (the fee will be withheld from the payout).
+    function fundedSell(uint16 bps, address recipient_) private returns (NinseiEscrow) {
+        OrderQuote.Quote memory q = sellQuote(AMOUNT, bps, recipient_);
+        vm.deal(address(this), AMOUNT);
+        return createWith(q, commitOf(HALF_LOCKER), AMOUNT);
+    }
+
+    function fundedOrder() private returns (NinseiEscrow) {
+        return fundedBuy(0, FEE_TO);
+    }
+
+    // =====================================================================================
+    // 1) THE SIGNATURE VECTOR, COMPUTED BY ANOTHER LIBRARY (viem)
+    // =====================================================================================
+
+    /// @dev THE SAME FIXED VECTOR AS IN tools/check-quote-eip712.mjs. Re-computed WHEN THE VALIDITY MOVED TO
+    /// SECONDS (validUntil was 1758000000000 ms, became 1758000000 s): the field format itself did not change, but the
+    /// digest value depends on the value - so the vector was updated rather than "supposed to stay the same". Here it
+    /// checks the CONTRACT formula: the digest must match, and the signature must recover to the wallet address. The
+    /// factory address and chainId are passed explicitly, because on the live path the constructor takes them
+    /// (msg.sender and block.chainid), while the vector was computed for different ones.
+    function testFixedVectorMatchesTheContractDigest() public {
+        OrderQuote.Quote memory q = OrderQuote.Quote({
+            provider: 0x70997970C51812dc3A010C7d01b50e0d17dc79C8,
+            quoteKey: 0x70997970C51812dc3A010C7d01b50e0d17dc79C8,
+            registry: 0xaAaAaAaaAaAaAaaAaAAAAAAAAaaaAaAaAaaAaaAa,
+            cashier: 0x7777777777777777777777777777777777777777,
+            locker: 0x2222222222222222222222222222222222222222,
+            claimer: 0x70997970C51812dc3A010C7d01b50e0d17dc79C8,
+            amount: 1000000000000000,
+            readyBy: 1758000000,
+            t1: 1758003600,
+            salt: 0xeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee,
+            commitHalfClaimer: 0xbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb,
+            edPointClaimer: 0xdddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd,
+            chainId: 421614,
+            feeBps: 30,
+            fee: 3000000000000,
+            feeRecipient: 0xCcCCccccCCCCcCCCCCCcCcCccCcCCCcCcccccccC,
+            validUntil: 1758000000,
+            nonce: 123456789
+        });
+        address vectorFactory = 0x1111111111111111111111111111111111111111;
+        bytes32 want = 0xd76716dd3349e7363a5dc13c93a8fa2b3428baefbb7f16e23d05924dc4b94f0d;
+        bytes32 got = OrderQuote.digest(q, vectorFactory, 421614);
+        require(got == want, "the contract digest must match the viem-computed vector");
+
+        // A signature from ANOTHER library (viem) must recover to the wallet address.
+        bytes32 r = 0xf73da3cf4984aca06f976611baeb82606b8f822cbc6e1853dd9adf5857969d37;
+        bytes32 s = 0x2d2cf7eab9620ac5f27bf6e162277bd47aedd24ee917cfb064ba7b7f221023d5;
+        uint8 v = 28;
+        require(
+            OrderQuote.recover(q, vectorFactory, 421614, r, s, v) == 0x70997970C51812dc3A010C7d01b50e0d17dc79C8,
+            "the vector signature must recover to the wallet address"
+        );
+    }
+
+    // =====================================================================================
+    // 2) QUOTE VERIFICATION AT ORDER BIRTH
+    // =====================================================================================
+
+    function testValidQuoteIsAccepted() public {
+        NinseiEscrow escrow = fundedOrder();
+        require(escrow.provider() == providerAddr(), "the provider must be stored");
+        require(escrow.quoteKey() == providerAddr(), "the signing key must be stored");
+        require(escrow.registry() == registry, "the registry must be stored as an order term");
+        require(escrow.feeOnTop(), "the provider claims, so the fee is paid on top (a buy)");
+        (bool funded,,, uint256 balance) = escrow.status();
+        require(funded && balance == AMOUNT, "the exact amount must fund the order");
+    }
+
+    /// @dev Removing the signature/key check reddens exactly this: the quote is signed by a key OTHER than the named one.
+    function testSignatureByAnotherKeyIsRejected() public {
+        OrderQuote.Quote memory q = buyQuote(AMOUNT, 0, FEE_TO);
+        (bytes32 r, bytes32 s, uint8 v) = signWith(q, DELEG_PK); // signed by a key other than quoteKey
+        vm.deal(address(this), AMOUNT);
+        bool fails;
+        try new NinseiEscrow{value: AMOUNT}(q, r, s, v, commitOf(HALF_LOCKER), PT_LOCKER, PT_VIEW_LOCKER) {
+            fails = false;
+        } catch {
+            fails = true;
+        }
+        require(fails, "a quote signed by another key must be rejected");
+    }
+
+    /// @dev SUBSTITUTING A FIELD AFTER SIGNING must break recovery: the field is inside the signature, not next to it.
+    function testTamperedQuoteIsRejected() public {
+        OrderQuote.Quote memory q = buyQuote(AMOUNT, 0, FEE_TO);
+        (bytes32 r, bytes32 s, uint8 v) = sign(q);
+        q.amount = AMOUNT + 1; // the field changed after signing
+        vm.deal(address(this), AMOUNT + 1);
+        bool fails;
+        try new NinseiEscrow{value: AMOUNT + 1}(q, r, s, v, commitOf(HALF_LOCKER), PT_LOCKER, PT_VIEW_LOCKER) {
+            fails = false;
+        } catch {
+            fails = true;
+        }
+        require(fails, "a tampered quote must not verify");
+    }
+
+    /// @dev A HIGH `s` (EIP-2) is rejected: otherwise one signature would travel in two shapes, and the order
+    /// address depends on its bytes.
+    function testHighSSignatureIsRejected() public {
+        OrderQuote.Quote memory q = buyQuote(AMOUNT, 0, FEE_TO);
+        (bytes32 r, bytes32 s, uint8 v) = sign(q);
+        uint256 n = 0xFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFEBAAEDCE6AF48A03BBFD25E8CD0364141;
+        bytes32 sHigh = bytes32(n - uint256(s));
+        uint8 vFlip = v == 27 ? 28 : 27;
+        vm.deal(address(this), AMOUNT);
+        bool fails;
+        try new NinseiEscrow{value: AMOUNT}(q, r, sHigh, vFlip, commitOf(HALF_LOCKER), PT_LOCKER, PT_VIEW_LOCKER) {
+            fails = false;
+        } catch {
+            fails = true;
+        }
+        require(fails, "a high-s signature must be rejected");
+    }
+
+    /// @dev THE REGISTRY - FROM THE ORDER CONDITIONS: it decides whose key this is. Removing the registry check
+    /// (accept any key) reddens this test: an unknown key would pass.
+    function testUnknownQuoteKeyIsRejected() public {
+        OrderQuote.Quote memory q = buyQuote(AMOUNT, 0, FEE_TO);
+        q.quoteKey = delegAddr(); // the key is not registered
+        (bytes32 r, bytes32 s, uint8 v) = signWith(q, DELEG_PK);
+        vm.deal(address(this), AMOUNT);
+        bool fails;
+        try new NinseiEscrow{value: AMOUNT}(q, r, s, v, commitOf(HALF_LOCKER), PT_LOCKER, PT_VIEW_LOCKER) {
+            fails = false;
+        } catch {
+            fails = true;
+        }
+        require(fails, "a quote key unknown to the registry must be rejected");
+    }
+
+    /// @dev THE REGISTRY ANSWERS A DIFFERENT PROVIDER - also a refusal: a signature must not vouch for itself.
+    function testWrongProviderForTheKeyIsRejected() public {
+        TestRegistry(registry).setProviderOf(providerAddr(), STRANGER); // the key belongs to ANOTHER
+        OrderQuote.Quote memory q = buyQuote(AMOUNT, 0, FEE_TO);
+        vm.deal(address(this), AMOUNT);
+        bool fails;
+        fails = !tryCreate(q, commitOf(HALF_LOCKER), AMOUNT);
+        require(fails, "a key that maps to another provider must be rejected");
+    }
+
+    /// @dev THE PROVIDER IS NEITHER THE DEPOSITOR NOR THE CLAIMER: it is unknown from which side to take the fee.
+    function testProviderOutsideTheOrderIsRejected() public {
+        OrderQuote.Quote memory q =
+            mkQuote(providerAddr(), providerAddr(), LOCKER, USER, AMOUNT, 0, FEE_TO, VALID_UNTIL, 3);
+        vm.deal(address(this), AMOUNT);
+        bool fails;
+        fails = !tryCreate(q, commitOf(HALF_LOCKER), AMOUNT);
+        require(fails, "an order whose provider is neither side must be rejected");
+    }
+
+    /// @dev AN EXPIRED VALIDITY is rejected even if the signature is valid.
+    function testExpiredQuoteIsRejected() public {
+        // WE PIN TIME: in Foundry block.timestamp = 1 by default, and "a second earlier" would coincide with
+        // zero - that is, degenerate into another branch (validUntil == 0). An explicit reference point keeps both
+        // halves of the check meaningful.
+        vm.warp(1_000_000_000);
+        OrderQuote.Quote memory q = buyQuote(AMOUNT, 0, FEE_TO);
+        q.validUntil = uint64(block.timestamp) - 1; // one second earlier: one scale - seconds
+        vm.deal(address(this), AMOUNT);
+        bool fails;
+        fails = !tryCreate(q, commitOf(HALF_LOCKER), AMOUNT);
+        require(fails, "an expired quote must be rejected");
+
+        // Control from both sides: a validity exactly on the boundary is accepted.
+        OrderQuote.Quote memory ok = buyQuote(AMOUNT, 0, FEE_TO);
+        ok.validUntil = uint64(block.timestamp);
+        vm.deal(address(this), AMOUNT);
+        NinseiEscrow escrow = createWith(ok, commitOf(HALF_LOCKER), AMOUNT);
+        require(escrow.validUntil() == uint64(block.timestamp), "on the boundary the quote must be accepted");
+    }
+
+    /// @dev A QUOTE FOR ANOTHER NETWORK is rejected: chainId is bound in the domain and in the body.
+    function testQuoteForAnotherChainIsRejected() public {
+        OrderQuote.Quote memory q = buyQuote(AMOUNT, 0, FEE_TO);
+        q.chainId = block.chainid + 1;
+        (bytes32 r, bytes32 s, uint8 v) = sign(q);
+        vm.deal(address(this), AMOUNT);
+        bool fails;
+        try new NinseiEscrow{value: AMOUNT}(q, r, s, v, commitOf(HALF_LOCKER), PT_LOCKER, PT_VIEW_LOCKER) {
+            fails = false;
+        } catch {
+            fails = true;
+        }
+        require(fails, "a quote signed for another chain must be rejected");
+    }
+
+    /// @dev THERE IS NO REGISTRY AT THE ADDRESS (no code): there is no `providerOf` answer, and an order cannot be built on it.
+    function testRegistryWithoutCodeIsRejected() public {
+        OrderQuote.Quote memory q = buyQuote(AMOUNT, 0, FEE_TO);
+        q.registry = STRANGER; // an address without code
+        (bytes32 r, bytes32 s, uint8 v) = sign(q);
+        vm.deal(address(this), AMOUNT);
+        bool fails;
+        try new NinseiEscrow{value: AMOUNT}(q, r, s, v, commitOf(HALF_LOCKER), PT_LOCKER, PT_VIEW_LOCKER) {
+            fails = false;
+        } catch {
+            fails = true;
+        }
+        require(fails, "a registry address with no code must be rejected");
+    }
+
+    /// @dev A DELEGATED KEY REALLY WORKS: the provider registers in a REAL registry, adds a key with a wallet
+    /// signature, and a quote signed by THAT key is accepted.
+    function testDelegatedKeyEndToEndWithTheRealRegistry() public {
+        NinseiMakerRegistry real = new NinseiMakerRegistry();
+        vm.prank(providerAddr());
+        real.set("http://maker.example", bytes32(0), 6, address(0xFAB1));
+        // The wallet signature for delegating a specific key (the registry's own EIP-712).
+        bytes32 proofDigest = real.quoteKeyDigest(providerAddr(), delegAddr(), real.nonce(providerAddr()));
+        (uint8 pv, bytes32 pr, bytes32 ps) = vm.sign(PROVIDER_PK, proofDigest);
+        vm.prank(providerAddr());
+        real.addQuoteKey(delegAddr(), abi.encodePacked(pr, ps, pv));
+
+        OrderQuote.Quote memory q = buyQuote(AMOUNT, 0, FEE_TO);
+        q.registry = address(real);
+        q.provider = providerAddr();
+        q.quoteKey = delegAddr(); // the quote is signed by a DELEGATED key
+        (bytes32 r, bytes32 s, uint8 v) = signWith(q, DELEG_PK);
+        vm.deal(address(this), AMOUNT);
+        NinseiEscrow escrow =
+            new NinseiEscrow{value: AMOUNT}(q, r, s, v, commitOf(HALF_LOCKER), PT_LOCKER, PT_VIEW_LOCKER);
+        require(
+            escrow.quoteKey() == delegAddr() && escrow.provider() == providerAddr(),
+            "a delegated key must be accepted for the wallet that registered it"
+        );
+    }
+
+    // =====================================================================================
+    // 3) ORDER CONDITIONS
+    // =====================================================================================
+
+    function expectRevertOnCreate(bytes32 commitB, bytes32 ptB, bytes32 viewPt, uint256 amt, uint64 readyBy, uint64 t1)
+        private
+    {
+        OrderQuote.Quote memory q = buyQuote(amt, 0, FEE_TO);
+        q.commitHalfClaimer = commitB;
+        q.edPointClaimer = ptB;
+        q.readyBy = readyBy;
+        q.t1 = t1;
+        vm.deal(address(this), amt + 1);
+        bool fails;
+        fails = !tryCreate(q, bytes32(0), amt);
+        require(fails, "broken terms must be rejected");
+    }
+
+    function testBadTermsRejected() public {
+        bytes32 cB = commitOf(HALF_CLAIMER);
+        expectRevertOnCreate(cB, PT_CLAIMER, PT_VIEW_LOCKER, 0, READY_BY, T1); // zero amount
+        expectRevertOnCreate(bytes32(0), PT_CLAIMER, PT_VIEW_LOCKER, AMOUNT, READY_BY, T1); // no commitment B
+        expectRevertOnCreate(cB, bytes32(0), PT_VIEW_LOCKER, AMOUNT, READY_BY, T1); // no point B
+        expectRevertOnCreate(cB, PT_CLAIMER, bytes32(0), AMOUNT, READY_BY, T1); // no view point
+        expectRevertOnCreate(cB, PT_CLAIMER, PT_VIEW_LOCKER, AMOUNT, 0, T1); // no readiness deadline
+        expectRevertOnCreate(cB, PT_CLAIMER, PT_VIEW_LOCKER, AMOUNT, T1, T1); // the deadlines coincide
+        expectRevertOnCreate(cB, PT_CLAIMER, PT_VIEW_LOCKER, AMOUNT, T1, READY_BY); // the deadlines are swapped
+
+        // Control: correct conditions must be accepted, otherwise the checks above mean nothing.
+        NinseiEscrow ok = fundedOrder();
+        require(address(ok) != address(0), "valid terms must be accepted");
+    }
+
+    function testLockerAndClaimerMustDiffer() public {
+        OrderQuote.Quote memory q =
+            mkQuote(providerAddr(), providerAddr(), LOCKER, LOCKER, AMOUNT, 0, FEE_TO, VALID_UNTIL, 4);
+        vm.deal(address(this), AMOUNT);
+        bool fails;
+        fails = !tryCreate(q, commitOf(HALF_LOCKER), AMOUNT);
+        require(fails, "claimer == locker must be rejected");
+    }
+
+    /// @dev THE DEPOSIT IS MEASURED WHERE IT NOW LIVES - AT ORDER BIRTH. The amount depends on the
+    /// direction: a buy requires `amount + fee` (the user-locker pays the fee on top).
+    function testCreationRequiresExactAmount() public {
+        OrderQuote.Quote memory q = buyQuote(AMOUNT, 0, FEE_TO);
+        vm.deal(address(this), AMOUNT * 2);
+        bool fails;
+        fails = !tryCreate(q, commitOf(HALF_LOCKER), AMOUNT - 1);
+        require(fails, "a wrong amount must be rejected at creation");
+
+        fails = !tryCreate(q, commitOf(HALF_LOCKER), 0);
+        require(fails, "an unfunded order must not be creatable at all");
+
+        NinseiEscrow escrow = createWith(q, commitOf(HALF_LOCKER), AMOUNT);
+        (bool funded,,, uint256 balance) = escrow.status();
+        require(funded && balance == AMOUNT, "the exact amount must be accepted once, at creation");
+    }
+
+    // --- windows and halves (issue #88 - NOT TO BE TOUCHED) -------------------------------
+
+    function testMarkReadyOnlyLockerAndOnlyBeforeReadyBy() public {
+        NinseiEscrow escrow = fundedOrder();
+        bool fails;
+        vm.prank(STRANGER);
+        try escrow.markReady() {
+            fails = false;
+        } catch {
+            fails = true;
+        }
+        require(fails, "only the locker marks ready");
+
+        vm.warp(READY_BY);
+        vm.prank(LOCKER);
+        try escrow.markReady() {
+            fails = false;
+        } catch {
+            fails = true;
+        }
+        require(fails, "ready window must be closed at readyBy");
+
+        vm.warp(READY_BY - 1);
+        vm.prank(LOCKER);
+        escrow.markReady();
+        require(escrow.ready(), "ready must be set");
+    }
+
+    function testClaimWithoutReadyAfterReadyBy() public {
+        NinseiEscrow escrow = fundedOrder();
+        vm.warp(MID);
+        require(!escrow.ready(), "the stand must carry no mark");
+        uint256 before = providerAddr().balance;
+        escrow.claim(HALF_CLAIMER);
+        require(providerAddr().balance == before + AMOUNT, "after readyBy the claimer takes the ETH without a mark");
+        require(escrow.claimed(), "status must show claimed");
+        require(escrow.revealedHalf() == HALF_CLAIMER, "the claimer half must be published");
+        require(escrow.revealedByClaimer(), "revealed by claimer, not by refund");
+        require(address(escrow).balance == 0, "escrow must be empty after the claim");
+    }
+
+    function testClaimWithoutReadyBeforeReadyByReverts() public {
+        NinseiEscrow escrow = fundedOrder();
+        vm.warp(READY_BY - 1);
+        bool fails;
+        try escrow.claim(HALF_CLAIMER) {
+            fails = false;
+        } catch {
+            fails = true;
+        }
+        require(fails, "before readyBy the claim still requires the mark");
+        require(address(escrow).balance == AMOUNT, "funds must stay in escrow before readyBy");
+        require(!escrow.claimed(), "the failed claim must not change the state");
+    }
+
+    function testClaimPaysClaimerAndRevealsHalf() public {
+        NinseiEscrow escrow = fundedOrder();
+        vm.prank(LOCKER);
+        escrow.markReady();
+        vm.warp(MID);
+        uint256 before = providerAddr().balance;
+        escrow.claim(HALF_CLAIMER);
+        require(providerAddr().balance == before + AMOUNT, "claim must pay the claimer");
+        require(address(escrow).balance == 0, "escrow must be empty after claim");
+        require(escrow.revealedHalf() == HALF_CLAIMER, "the claimer half must be revealed");
+        require(escrow.revealedByClaimer(), "revealed by claimer");
+    }
+
+    function testClaimRejectsWrongHalf() public {
+        NinseiEscrow escrow = fundedOrder();
+        vm.prank(LOCKER);
+        escrow.markReady();
+        vm.warp(MID);
+        bool fails;
+        try escrow.claim(HALF_LOCKER) {
+            fails = false;
+        } catch {
+            fails = true;
+        }
+        require(fails, "half of the other side must be rejected");
+        try escrow.claim(bytes32(0)) {
+            fails = false;
+        } catch {
+            fails = true;
+        }
+        require(fails, "zero half must be rejected");
+    }
+
+    function testClaimAfterT1Reverts() public {
+        NinseiEscrow escrow = fundedOrder();
+        vm.prank(LOCKER);
+        escrow.markReady();
+        vm.warp(T1);
+        bool fails;
+        try escrow.claim(HALF_CLAIMER) {
+            fails = false;
+        } catch {
+            fails = true;
+        }
+        require(fails, "claim after t1 must be rejected");
+        require(address(escrow).balance == AMOUNT, "funds must stay in escrow");
+    }
+
+    function testClaimBoundaryIsExactlyT1() public {
+        NinseiEscrow lastMoment = fundedOrder();
+        NinseiEscrow atT1 = fundedOrder();
+        vm.prank(LOCKER);
+        lastMoment.markReady();
+        vm.prank(LOCKER);
+        atT1.markReady();
+
+        vm.warp(T1 - 1);
+        lastMoment.claim(HALF_CLAIMER);
+        require(lastMoment.claimed(), "claim one second before t1 must succeed");
+
+        vm.warp(T1);
+        bool fails;
+        try atT1.claim(HALF_CLAIMER) {
+            fails = false;
+        } catch {
+            fails = true;
+        }
+        require(fails, "claim exactly at t1 must be rejected");
+        require(address(atT1).balance == AMOUNT, "funds must stay in escrow at t1");
+    }
+
+    function testRefundWindowsDoNotOverlapClaim() public {
+        bool fails;
+        // 1) BEFORE readyBy, NO MARK: the refund is OPEN.
+        NinseiEscrow unmarked = fundedOrder();
+        vm.warp(READY_BY - 1);
+        require(!unmarked.ready(), "the stand must carry no mark");
+        vm.prank(STRANGER);
+        unmarked.refund(HALF_LOCKER);
+        require(unmarked.refunded(), "before readyBy, without a mark, the refund is open");
+        require(unmarked.revealedHalf() == HALF_LOCKER, "the refund must publish the depositor half");
+        require(!unmarked.revealedByClaimer(), "revealed by refund, not by claim");
+        require(LOCKER.balance == AMOUNT, "the depositor must get the ETH back");
+        try unmarked.claim(HALF_CLAIMER) {
+            fails = false;
+        } catch {
+            fails = true;
+        }
+        require(fails, "a refunded order cannot be claimed");
+
+        // 2) BEFORE readyBy, MARK SET: no refund for ANYONE.
+        NinseiEscrow marked = fundedOrder();
+        vm.prank(LOCKER);
+        marked.markReady();
+        vm.warp(READY_BY - 1);
+        vm.prank(LOCKER);
+        try marked.refund(HALF_LOCKER) {
+            fails = false;
+        } catch {
+            fails = true;
+        }
+        require(fails, "with the mark set, even the locker cannot refund before readyBy");
+        vm.prank(STRANGER);
+        try marked.refund(HALF_LOCKER) {
+            fails = false;
+        } catch {
+            fails = true;
+        }
+        require(fails, "with the mark set, a stranger cannot refund before readyBy");
+        require(address(marked).balance == AMOUNT, "funds must stay while the claim window runs");
+
+        // 3) [readyBy, t1), NO MARK: no refund - here the second side takes it.
+        NinseiEscrow sla = fundedOrder();
+        vm.warp(READY_BY + 1);
+        require(!sla.ready(), "the stand must carry no mark");
+        vm.prank(STRANGER);
+        try sla.refund(HALF_LOCKER) {
+            fails = false;
+        } catch {
+            fails = true;
+        }
+        require(fails, "in [readyBy, t1) there is no refund window even without a mark");
+        require(address(sla).balance == AMOUNT, "funds must stay for the claimer");
+        uint256 before = providerAddr().balance;
+        sla.claim(HALF_CLAIMER);
+        require(providerAddr().balance == before + AMOUNT, "in [readyBy, t1) the claimer takes the ETH");
+    }
+
+    function testWindowsNeverOverlap() public {
+        bool fails = false;
+        // without a mark, BEFORE readyBy: claim NO, refund YES
+        NinseiEscrow a = fundedOrder();
+        vm.warp(READY_BY - 1);
+        try a.claim(HALF_CLAIMER) {
+            fails = false;
+        } catch {
+            fails = true;
+        }
+        require(fails, "no mark, before readyBy: claim must be closed");
+        vm.prank(STRANGER);
+        a.refund(HALF_LOCKER);
+        require(a.refunded(), "no mark, before readyBy: refund must be open");
+
+        NinseiEscrow b = fundedOrder();
+        vm.prank(LOCKER);
+        b.markReady();
+        NinseiEscrow e = fundedOrder();
+        vm.prank(LOCKER);
+        e.markReady();
+
+        // with a mark, BEFORE readyBy: claim YES, refund NO
+        vm.warp(READY_BY - 1);
+        vm.prank(STRANGER);
+        try b.refund(HALF_LOCKER) {
+            fails = false;
+        } catch {
+            fails = true;
+        }
+        require(fails, "marked, before readyBy: refund must be closed");
+        b.claim(HALF_CLAIMER);
+        require(b.claimed(), "marked, before readyBy: claim must be open");
+
+        // without a mark, IN [readyBy, t1): claim YES, refund NO
+        NinseiEscrow c = fundedOrder();
+        vm.warp(MID);
+        vm.prank(STRANGER);
+        try c.refund(HALF_LOCKER) {
+            fails = false;
+        } catch {
+            fails = true;
+        }
+        require(fails, "[readyBy, t1) without a mark: refund must be closed");
+        c.claim(HALF_CLAIMER);
+        require(c.claimed(), "[readyBy, t1) without a mark: claim must be open");
+
+        // without a mark, AFTER t1: claim NO, refund YES
+        NinseiEscrow d = fundedOrder();
+        vm.warp(T1);
+        try d.claim(HALF_CLAIMER) {
+            fails = false;
+        } catch {
+            fails = true;
+        }
+        require(fails, "after t1: claim must be closed");
+        vm.prank(STRANGER);
+        d.refund(HALF_LOCKER);
+        require(d.refunded(), "after t1: refund must be open");
+
+        // with a mark, AFTER t1: claim NO, refund YES
+        vm.warp(T1);
+        try e.claim(HALF_CLAIMER) {
+            fails = false;
+        } catch {
+            fails = true;
+        }
+        require(fails, "after t1 with a mark: claim must be closed");
+        vm.prank(STRANGER);
+        e.refund(HALF_LOCKER);
+        require(e.refunded(), "after t1 with a mark: refund must be open");
+    }
+
+    function testAnybodyCanRefundAfterT1AndLockerGetsPaid() public {
+        NinseiEscrow escrow = fundedOrder();
+        uint256 lockerBefore = LOCKER.balance;
+        uint256 callerBefore = STRANGER.balance;
+        vm.warp(T1);
+        vm.prank(STRANGER);
+        escrow.refund(HALF_LOCKER);
+        require(LOCKER.balance == lockerBefore + AMOUNT, "refund must go to the locker");
+        require(STRANGER.balance == callerBefore, "caller must not receive anything");
+        require(escrow.revealedHalf() == HALF_LOCKER && !escrow.revealedByClaimer(), "the locker half must be revealed");
+    }
+
+    function testRefundRejectsWrongHalf() public {
+        NinseiEscrow escrow = fundedOrder();
+        vm.warp(T1);
+        bool fails;
+        try escrow.refund(HALF_CLAIMER) {
+            fails = false;
+        } catch {
+            fails = true;
+        }
+        require(fails, "half of the other side must be rejected");
+    }
+
+    function testClosedOrderStaysClosed() public {
+        NinseiEscrow claimedOne = fundedOrder();
+        vm.prank(LOCKER);
+        claimedOne.markReady();
+        vm.warp(MID);
+        claimedOne.claim(HALF_CLAIMER);
+        vm.warp(T1);
+        bool fails;
+        try claimedOne.refund(HALF_LOCKER) {
+            fails = false;
+        } catch {
+            fails = true;
+        }
+        require(fails, "refund after claim must be rejected");
+
+        NinseiEscrow refundedOne = fundedOrder();
+        vm.warp(T1);
+        refundedOne.refund(HALF_LOCKER);
+        vm.warp(MID);
+        vm.prank(LOCKER);
+        try refundedOne.markReady() {
+            fails = false;
+        } catch {
+            fails = true;
+        }
+        require(fails, "a closed order cannot be re-armed");
+    }
+
+    /// @dev REENTRY does not take twice. The quote's owner is the ATTACKER contract (it is `claimer`),
+    /// while a delegated key signs the quote - this checks both the reentry protection and that a provider
+    /// may be a contract with a separate key.
+    function testReentrantClaimerCannotTakeTwice() public {
+        ReentrantClaimer attacker = new ReentrantClaimer();
+        TestRegistry(registry).setProviderOf(providerAddr(), address(attacker));
+        OrderQuote.Quote memory q =
+            mkQuote(address(attacker), providerAddr(), LOCKER, address(attacker), AMOUNT, 0, FEE_TO, VALID_UNTIL, 5);
+        vm.deal(address(this), AMOUNT);
+        NinseiEscrow escrow = createWith(q, commitOf(HALF_LOCKER), AMOUNT);
+        attacker.setEscrow(escrow);
+        attacker.setHalf(HALF_CLAIMER);
+
+        vm.prank(LOCKER);
+        escrow.markReady();
+        vm.warp(MID);
+        escrow.claim(HALF_CLAIMER);
+        require(attacker.claimAgainReverted(), "re-entrant claim must be rejected");
+        require(address(escrow).balance == 0, "escrow must be empty");
+    }
+
+    /// @dev A REFUSING CLAIMER STILL HALTS SETTLEMENT (boundary I9): the payment to the claimer is direct,
+    /// and a wallet that does not accept ETH drops `claim` entirely. This is a DEAL SIDE's refusal, not the
+    /// fee's: the fee goes to the cashier and creates no such branch.
+    function testRefusingTakerStopsClaim() public {
+        RefusingTaker refusing = new RefusingTaker();
+        TestRegistry(registry).setProviderOf(providerAddr(), address(refusing));
+        OrderQuote.Quote memory q =
+            mkQuote(address(refusing), providerAddr(), LOCKER, address(refusing), AMOUNT, 0, FEE_TO, VALID_UNTIL, 6);
+        vm.deal(address(this), AMOUNT);
+        NinseiEscrow escrow = createWith(q, commitOf(HALF_LOCKER), AMOUNT);
+        vm.prank(LOCKER);
+        escrow.markReady();
+        vm.warp(MID);
+        bool fails;
+        try escrow.claim(HALF_CLAIMER) {
+            fails = false;
+        } catch {
+            fails = true;
+        }
+        require(fails, "a taker refusing ETH must stop the claim");
+        (bool funded, bool claimed, bool refunded, uint256 balance) = escrow.status();
+        require(funded && !claimed && !refunded && balance == AMOUNT, "the whole claim must be rolled back");
+    }
+
+    /// @dev THE GENERAL CASE OF BOUNDARY I9: the LOCKER refuses to accept ETH - `refund` drops.
+    function testRefusingLockerBricksRefundAndHidesTheHalf() public {
+        RefusingTaker refusingLocker = new RefusingTaker();
+        // The refusing side itself is named the provider, while a delegated key signs the quote:
+        // this is how the registry is checked - it ties the signing key to the provider's address.
+        TestRegistry(registry).setProviderOf(providerAddr(), address(refusingLocker));
+        OrderQuote.Quote memory q = mkQuote(
+            address(refusingLocker), providerAddr(), address(refusingLocker), USER, AMOUNT, 0, FEE_TO, VALID_UNTIL, 7
+        );
+        (bytes32 r, bytes32 s, uint8 v) = sign(q);
+        vm.deal(address(this), AMOUNT);
+        NinseiEscrow escrow =
+            new NinseiEscrow{value: AMOUNT}(q, r, s, v, commitOf(HALF_LOCKER), PT_LOCKER, PT_VIEW_LOCKER);
+        require(escrow.locker() == address(refusingLocker), "the refusing contract must be the locker");
+        vm.warp(T1);
+        bool fails;
+        vm.prank(STRANGER);
+        try escrow.refund(HALF_LOCKER) {
+            fails = false;
+        } catch {
+            fails = true;
+        }
+        require(fails, "a locker refusing ETH must stop the refund");
+        require(
+            escrow.revealedHalf() == bytes32(0) && !escrow.revealedByClaimer(),
+            "the locker half must NOT be published - the counterparty cannot assemble the key"
+        );
+    }
+
+    // =====================================================================================
+    // 4) THE FEE: FROM THE ORDER CONDITIONS, PAID BY THE USER, GOING TO THE CASHIER
+    // =====================================================================================
+
+    /// @dev A BUY: the fee is paid ON TOP of the user-locker's deposit. The claimer receives exactly the
+    /// order amount, the fee is CREDITED to the recipient in the cashier, and the escrow is empty.
+    function testBuyFeeIsPaidOnTopAndCredited() public {
+        uint256 fee = AMOUNT * FEE_BPS / 10000;
+        NinseiEscrow escrow = fundedBuy(FEE_BPS, FEE_TO);
+        require(
+            escrow.fee() == fee && escrow.feeBps() == FEE_BPS && escrow.feeRecipient() == FEE_TO,
+            "the fee, rate and recipient must come from the order terms"
+        );
+        require(escrow.feeOnTop(), "a buy pays the fee on top of the deposit");
+        (bool funded,,, uint256 balance) = escrow.status();
+        require(funded && balance == AMOUNT + fee, "the escrow must hold amount + fee");
+
+        // EXACTLY THE ORDER AMOUNT (without the fee) IS NOT ACCEPTED.
+        OrderQuote.Quote memory q = buyQuote(AMOUNT, FEE_BPS, FEE_TO);
+        vm.deal(address(this), AMOUNT * 2);
+        bool rejected;
+        rejected = !tryCreate(q, commitOf(HALF_LOCKER), AMOUNT);
+        require(rejected, "the order amount alone must be rejected when a fee applies");
+
+        vm.prank(LOCKER);
+        escrow.markReady();
+        vm.warp(MID);
+        escrow.claim(HALF_CLAIMER);
+        require(providerAddr().balance == AMOUNT, "the claimer must get exactly the order amount");
+        require(vault.balanceOf(FEE_TO) == fee, "the fee must be credited to the recipient in the vault");
+        require(FEE_TO.balance == 0, "nothing may be sent to the recipient directly");
+        require(address(escrow).balance == 0, "the escrow must be empty after the claim");
+    }
+
+    /// @dev A SELL: the fee is DEDUCTED FROM THE PAYMENT to the user-claimer. The locker (the provider) deposits
+    /// exactly the order amount, the claimer receives the amount minus the fee, and the difference is in the recipient's cashier.
+    function testSellFeeIsDeductedFromPayoutAndCredited() public {
+        uint256 fee = AMOUNT * FEE_BPS / 10000;
+        NinseiEscrow escrow = fundedSell(FEE_BPS, FEE_TO);
+        require(!escrow.feeOnTop(), "a sell deducts the fee from the payout");
+        (bool funded,,, uint256 balance) = escrow.status();
+        require(funded && balance == AMOUNT, "the maker must deposit exactly the order amount");
+
+        // AN AMOUNT DIFFERENT FROM THE QUOTE IS REJECTED - including amount + fee.
+        OrderQuote.Quote memory q = sellQuote(AMOUNT, FEE_BPS, FEE_TO);
+        vm.deal(address(this), AMOUNT * 2);
+        bool rejected;
+        rejected = !tryCreate(q, commitOf(HALF_LOCKER), AMOUNT + fee);
+        require(rejected, "a sell must deposit exactly the quoted amount");
+
+        vm.prank(providerAddr());
+        escrow.markReady();
+        vm.warp(MID);
+        escrow.claim(HALF_CLAIMER);
+        require(USER.balance == AMOUNT - fee, "the taker must receive amount - fee");
+        require(vault.balanceOf(FEE_TO) == fee, "the fee must be credited to the recipient in the vault");
+        require(FEE_TO.balance == 0, "nothing may be sent to the recipient directly");
+        require(address(escrow).balance == 0, "the escrow must be empty after the claim");
+    }
+
+    /// @dev A ZERO RATE IS LEGAL, and no recipient is needed then.
+    function testZeroFeeIsLegal() public {
+        NinseiEscrow buy = fundedBuy(0, address(0));
+        // WE PREPARE BOTH ORDERS BEFORE SHIFTING TIME: the mark window closes at readyBy, and the run has a single clock.
+        NinseiEscrow sell = fundedSell(0, address(0));
+        require(buy.fee() == 0 && buy.feeBps() == 0, "a zero rate must mean a zero fee");
+        vm.prank(LOCKER);
+        buy.markReady();
+        vm.prank(providerAddr());
+        sell.markReady();
+        vm.warp(MID);
+        buy.claim(HALF_CLAIMER);
+        require(providerAddr().balance == AMOUNT, "a zero fee must not change the payout");
+        sell.claim(HALF_CLAIMER);
+        require(USER.balance == AMOUNT, "a zero fee must not reduce the payout");
+    }
+
+    /// @dev THE CAP IS A SINGLE ESCROW CONSTANT, 200 bps (2%). Exactly at the cap - accepted, above - not.
+    function testFeeRateIsCappedAtTheSingleConstant() public {
+        require(NinseiEscrow(fundedOrder()).MAX_FEE_BPS() == 200, "the cap must be the agreed 2%");
+
+        // WE DEPOSIT A CERTAINLY VALID AMOUNT (amount + fee at the 201 rate): then the only reason to refuse is
+        // the cap. Otherwise the refusal would come from a wrong deposit, and removing the cap would look green.
+        OrderQuote.Quote memory over = buyQuote(AMOUNT, 201, FEE_TO);
+        uint256 overNeed = AMOUNT + AMOUNT * 201 / 10000;
+        vm.deal(address(this), overNeed * 2);
+        bool fails;
+        fails = !tryCreate(over, commitOf(HALF_LOCKER), overNeed);
+        require(fails, "a rate above the cap must be rejected");
+
+        NinseiEscrow atCap = fundedBuy(200, FEE_TO);
+        require(atCap.feeBps() == 200, "exactly at the cap must be accepted");
+    }
+
+    /// @dev THE FEE VALUE IN THE QUOTE IS CHECKED AGAINST THE FORMULA: a signed `fee` cannot disagree with the rate.
+    function testFeeAmountMustMatchTheRate() public {
+        OrderQuote.Quote memory q = buyQuote(AMOUNT, FEE_BPS, FEE_TO);
+        q.fee = q.fee + 1;
+        vm.deal(address(this), AMOUNT * 2);
+        bool fails;
+        fails = !tryCreate(q, commitOf(HALF_LOCKER), AMOUNT);
+        require(fails, "a fee that disagrees with the rate must be rejected");
+    }
+
+    /// @dev AN EMPTY RECIPIENT WITH A NON-ZERO RATE IS A BROKEN ORDER.
+    function testZeroRecipientWithNonZeroRateIsRejected() public {
+        OrderQuote.Quote memory q = buyQuote(AMOUNT, FEE_BPS, address(0));
+        vm.deal(address(this), AMOUNT * 2);
+        bool fails;
+        fails = !tryCreate(q, commitOf(HALF_LOCKER), AMOUNT);
+        require(fails, "a non-zero fee with the zero recipient must be rejected");
+    }
+
+    /// @dev A FAILED DEAL COSTS NOTHING: the refund returns everything deposited, the cashier is untouched.
+    function testRefundIsFreeAndLeavesTheVaultUntouched() public {
+        uint256 fee = AMOUNT * FEE_BPS / 10000;
+        NinseiEscrow escrow = fundedBuy(FEE_BPS, FEE_TO);
+        vm.warp(T1);
+        vm.prank(STRANGER);
+        escrow.refund(HALF_LOCKER);
+        require(LOCKER.balance == AMOUNT + fee, "the depositor must get the amount AND the fee back");
+        require(vault.balanceOf(FEE_TO) == 0, "no fee may be taken from a swap that did not happen");
+    }
+
+    /// @dev THE FEE IS SEALED IN THE CONDITIONS DIGEST TOGETHER WITH THE REGISTRY: what is compared is not "two orders
+    /// gave different hashes" (true for ANY two escrows - the address is in the formula), but the hash of a LIVE order
+    /// against a hash computed here from its fields.
+    function testRegistryRateAndRecipientAreSealedInTermsHash() public {
+        uint256 fee = AMOUNT * FEE_BPS / 10000;
+        NinseiEscrow escrow = fundedBuy(FEE_BPS, FEE_TO);
+
+        bytes32 want = keccak256(
+            abi.encode(
+                LOCKER,
+                providerAddr(),
+                commitOf(HALF_LOCKER),
+                commitOf(HALF_CLAIMER),
+                PT_LOCKER,
+                PT_CLAIMER,
+                PT_VIEW_LOCKER,
+                AMOUNT,
+                READY_BY,
+                T1,
+                address(escrow),
+                block.chainid,
+                registry,
+                address(vault),
+                uint16(FEE_BPS),
+                fee,
+                FEE_TO
+            )
+        );
+        bytes32 otherRegistry = keccak256(
+            abi.encode(
+                LOCKER,
+                providerAddr(),
+                commitOf(HALF_LOCKER),
+                commitOf(HALF_CLAIMER),
+                PT_LOCKER,
+                PT_CLAIMER,
+                PT_VIEW_LOCKER,
+                AMOUNT,
+                READY_BY,
+                T1,
+                address(escrow),
+                block.chainid,
+                STRANGER,
+                uint16(FEE_BPS),
+                fee,
+                FEE_TO
+            )
+        );
+        bytes32 otherRate = keccak256(
+            abi.encode(
+                LOCKER,
+                providerAddr(),
+                commitOf(HALF_LOCKER),
+                commitOf(HALF_CLAIMER),
+                PT_LOCKER,
+                PT_CLAIMER,
+                PT_VIEW_LOCKER,
+                AMOUNT,
+                READY_BY,
+                T1,
+                address(escrow),
+                block.chainid,
+                registry,
+                address(vault),
+                uint16(FEE_BPS + 1),
+                fee,
+                FEE_TO
+            )
+        );
+        bytes32 otherRecipient = keccak256(
+            abi.encode(
+                LOCKER,
+                providerAddr(),
+                commitOf(HALF_LOCKER),
+                commitOf(HALF_CLAIMER),
+                PT_LOCKER,
+                PT_CLAIMER,
+                PT_VIEW_LOCKER,
+                AMOUNT,
+                READY_BY,
+                T1,
+                address(escrow),
+                block.chainid,
+                registry,
+                address(vault),
+                uint16(FEE_BPS),
+                fee,
+                STRANGER
+            )
+        );
+
+        require(escrow.termsHash() == want, "the snapshot must cover the registry, the rate, the fee and the recipient");
+        require(escrow.termsHash() != otherRegistry, "another registry must hash differently");
+        require(escrow.termsHash() != otherRate, "another rate must hash differently");
+        require(escrow.termsHash() != otherRecipient, "another recipient must hash differently");
+    }
+
+    /// @dev THE LOCKER'S VIEW POINT IS SEALED IN THE DIGEST - a check with teeth (the same logic as before).
+    function testViewPointLockerIsSealedInTermsHash() public {
+        NinseiEscrow escrow = fundedOrder();
+        bytes32 otherView = keccak256("other-view-point");
+        bytes32 own = keccak256(
+            abi.encode(
+                LOCKER,
+                providerAddr(),
+                commitOf(HALF_LOCKER),
+                commitOf(HALF_CLAIMER),
+                PT_LOCKER,
+                PT_CLAIMER,
+                PT_VIEW_LOCKER,
+                AMOUNT,
+                READY_BY,
+                T1,
+                address(escrow),
+                block.chainid,
+                registry,
+                address(vault),
+                uint16(0),
+                uint256(0),
+                FEE_TO
+            )
+        );
+        bytes32 other = keccak256(
+            abi.encode(
+                LOCKER,
+                providerAddr(),
+                commitOf(HALF_LOCKER),
+                commitOf(HALF_CLAIMER),
+                PT_LOCKER,
+                PT_CLAIMER,
+                otherView,
+                AMOUNT,
+                READY_BY,
+                T1,
+                address(escrow),
+                block.chainid,
+                registry,
+                address(vault),
+                uint16(0),
+                uint256(0),
+                FEE_TO
+            )
+        );
+        require(own != other, "the encoding must react to the view point");
+        require(escrow.edViewPointLocker() == PT_VIEW_LOCKER, "the view point must be stored in the order");
+        require(escrow.termsHash() == own, "the snapshot must cover the view point (V_a)");
+        require(escrow.termsHash() != other, "an order differing only in the view point must hash differently");
+    }
+
+    /// @dev THE FORMER RATE/RECIPIENT NAMES (read by the node) answer the same as the primary ones.
+    function testProviderFeeAliases() public {
+        NinseiEscrow escrow = fundedBuy(FEE_BPS, FEE_TO);
+        require(escrow.providerFeeBps() == escrow.feeBps(), "the alias must repeat the rate");
+        require(escrow.providerFeeRecipient() == escrow.feeRecipient(), "the alias must repeat the recipient");
+    }
+
+    // =====================================================================================
+    // 5) THE CASHIER: OWNERLESS, PER RECIPIENT, WITHDRAWN BY THE RECIPIENT THEMSELVES
+    // =====================================================================================
+
+    /// @dev A RECIPIENT THAT DOES NOT ACCEPT ETH DOES NOT BREAK THE CLAIM (doc 52 §13): the fee is CREDITED to
+    /// the cashier rather than sent. The breaking run - replacing the credit with an immediate send - reddens this test.
+    function testRefusingRecipientDoesNotBreakTheClaim() public {
+        RefusingTaker refusing = new RefusingTaker();
+        uint256 fee = AMOUNT * FEE_BPS / 10000;
+        NinseiEscrow escrow = fundedBuy(FEE_BPS, payable(address(refusing)));
+        vm.prank(LOCKER);
+        escrow.markReady();
+        vm.warp(MID);
+        escrow.claim(HALF_CLAIMER);
+        require(providerAddr().balance == AMOUNT, "the claimer must be paid in full");
+        require(vault.balanceOf(address(refusing)) == fee, "the fee must be credited even though the wallet refuses");
+
+        // And such a recipient cannot withdraw it either - but that touches no order.
+        vm.prank(address(refusing));
+        bool fails;
+        try vault.withdraw() {
+            fails = false;
+        } catch {
+            fails = true;
+        }
+        require(fails, "a refusing wallet cannot withdraw");
+        require(vault.balanceOf(address(refusing)) == fee, "a failed withdrawal must leave the accrual intact");
+    }
+
+    /// @dev WITHDRAWAL BY THE RECIPIENT THEMSELVES: only they, and only their own.
+    function testRecipientWithdrawsItsOwnAccrualOnly() public {
+        uint256 fee = AMOUNT * FEE_BPS / 10000;
+        NinseiEscrow escrow = fundedBuy(FEE_BPS, FEE_TO);
+        vm.prank(LOCKER);
+        escrow.markReady();
+        vm.warp(MID);
+        escrow.claim(HALF_CLAIMER);
+
+        // An outsider and another recipient cannot take someone else's.
+        vm.prank(STRANGER);
+        bool fails;
+        try vault.withdraw() {
+            fails = false;
+        } catch {
+            fails = true;
+        }
+        require(fails, "a stranger must not withdraw");
+        require(vault.balanceOf(FEE_TO) == fee, "the accrual must stay with its recipient");
+
+        vm.prank(FEE_TO);
+        vault.withdraw();
+        require(FEE_TO.balance == fee, "the recipient must receive exactly its accrual");
+        require(vault.balanceOf(FEE_TO) == 0, "the accrual must be zeroed");
+        require(address(vault).balance == 0, "the vault must be empty");
+    }
+
+    /// @dev TWO DEALS - TWO CREDITS TO ONE RECIPIENT: the cashier sums per recipient, not per order.
+    function testVaultAccumulatesAcrossOrders() public {
+        uint256 fee = AMOUNT * FEE_BPS / 10000;
+        NinseiEscrow first = fundedBuy(FEE_BPS, FEE_TO);
+        NinseiEscrow second = fundedBuy(FEE_BPS, FEE_TO);
+        vm.prank(LOCKER);
+        first.markReady();
+        vm.prank(LOCKER);
+        second.markReady();
+        vm.warp(MID);
+        first.claim(HALF_CLAIMER);
+        second.claim(HALF_CLAIMER);
+        require(vault.balanceOf(FEE_TO) == 2 * fee, "the vault must accumulate per recipient");
+    }
+
+    // =====================================================================================
+    // 6) RESCUING SURPLUS (logic unchanged)
+    // =====================================================================================
+
+    function expectEthRescueRevert(bytes4 selector, address caller, NinseiEscrow escrow) private {
+        vm.prank(caller);
+        vm.expectRevert(selector);
+        escrow.rescueStrayEth();
+    }
+
+    function expectTokenRescueRevert(bytes4 selector, address caller, NinseiEscrow escrow, address token) private {
+        vm.prank(caller);
+        vm.expectRevert(selector);
+        escrow.rescueToken(token);
+    }
+
+    function testRescueRefusedWhileOrderIsOpen() public {
+        NinseiEscrow escrow = fundedOrder();
+        vm.prank(LOCKER);
+        escrow.markReady();
+        uint256 lockerBefore = LOCKER.balance;
+        vm.deal(address(escrow), AMOUNT + EXTRA);
+        require(address(escrow).balance == AMOUNT + EXTRA, "the stand must hold stray ETH");
+        expectEthRescueRevert(NinseiEscrow.NotClosed.selector, STRANGER, escrow);
+        require(address(escrow).balance == AMOUNT + EXTRA, "the stray ETH must stay in escrow");
+        require(LOCKER.balance == lockerBefore, "the locker must not receive a single wei");
+
+        vm.warp(MID);
+        uint256 before = providerAddr().balance;
+        escrow.claim(HALF_CLAIMER);
+        require(providerAddr().balance == before + AMOUNT, "the claimer must receive exactly the order amount");
+        require(address(escrow).balance == EXTRA, "the stray ETH must wait for the rescue path");
+
+        uint256 lockerBeforeRescue = LOCKER.balance;
+        vm.prank(STRANGER);
+        escrow.rescueStrayEth();
+        require(LOCKER.balance == lockerBeforeRescue + EXTRA, "the stray ETH must go to the locker");
+        require(address(escrow).balance == 0, "escrow must be empty after the rescue");
+    }
+
+    function testRescueAfterRefundGoesToLocker() public {
+        NinseiEscrow escrow = fundedOrder();
+        vm.warp(T1);
+        vm.prank(STRANGER);
+        escrow.refund(HALF_LOCKER);
+        require(LOCKER.balance == AMOUNT, "refund must have paid the locker");
+        vm.deal(address(escrow), EXTRA);
+        uint256 lockerBefore = LOCKER.balance;
+        uint256 callerBefore = STRANGER.balance;
+        vm.prank(STRANGER);
+        escrow.rescueStrayEth();
+        require(LOCKER.balance == lockerBefore + EXTRA, "the stray ETH must go to the locker");
+        require(STRANGER.balance == callerBefore, "the caller must not receive anything");
+    }
+
+    function testRescueAfterClaimGoesToLocker() public {
+        NinseiEscrow escrow = fundedOrder();
+        vm.prank(LOCKER);
+        escrow.markReady();
+        vm.warp(MID);
+        escrow.claim(HALF_CLAIMER);
+        require(address(escrow).balance == 0, "claim must have emptied the escrow");
+        vm.deal(address(escrow), EXTRA);
+        uint256 lockerBefore = LOCKER.balance;
+        vm.prank(providerAddr());
+        escrow.rescueStrayEth();
+        require(LOCKER.balance == lockerBefore + EXTRA, "after a claim the stray ETH must go to the locker");
+    }
+
+    function testRescueWithNothingReverts() public {
+        NinseiEscrow escrow = fundedOrder();
+        vm.warp(T1);
+        escrow.refund(HALF_LOCKER);
+        expectEthRescueRevert(NinseiEscrow.NothingToRescue.selector, STRANGER, escrow);
+    }
+
+    function testTokenRescueRefusedWhileOrderIsOpen() public {
+        TestToken token = new TestToken();
+        NinseiEscrow escrow = fundedOrder();
+        vm.prank(LOCKER);
+        escrow.markReady();
+        token.mint(address(escrow), TOKEN_AMOUNT);
+        expectTokenRescueRevert(NinseiEscrow.NotClosed.selector, STRANGER, escrow, address(token));
+        require(token.balanceOf(address(escrow)) == TOKEN_AMOUNT, "the tokens must stay in escrow");
+        require(token.balanceOf(LOCKER) == 0, "the locker must not receive a single atom");
+        vm.warp(MID);
+        uint256 before = providerAddr().balance;
+        escrow.claim(HALF_CLAIMER);
+        require(providerAddr().balance == before + AMOUNT, "the claimer must still be paid in full");
+    }
+
+    function testTokenRescueAfterCloseGoesToLocker() public {
+        TestToken token = new TestToken();
+        NinseiEscrow escrow = fundedOrder();
+        vm.warp(T1);
+        vm.prank(STRANGER);
+        escrow.refund(HALF_LOCKER);
+        require(LOCKER.balance == AMOUNT, "refund must have paid the locker");
+        token.mint(address(escrow), TOKEN_AMOUNT);
+        uint256 callerBefore = token.balanceOf(STRANGER);
+        vm.prank(STRANGER);
+        escrow.rescueToken(address(token));
+        require(token.balanceOf(LOCKER) == TOKEN_AMOUNT, "the tokens must go to the locker");
+        require(token.balanceOf(STRANGER) == callerBefore, "the caller must not receive anything");
+    }
+
+    function testTokenRescueRejectsNonToken() public {
+        NinseiEscrow escrow = fundedOrder();
+        vm.warp(T1);
+        escrow.refund(HALF_LOCKER);
+        expectTokenRescueRevert(NinseiEscrow.BadToken.selector, STRANGER, escrow, address(0));
+        expectTokenRescueRevert(NinseiEscrow.BadToken.selector, STRANGER, escrow, STRANGER);
+        RefusingTaker noBalance = new RefusingTaker();
+        expectTokenRescueRevert(NinseiEscrow.BadToken.selector, STRANGER, escrow, address(noBalance));
+        expectTokenRescueRevert(NinseiEscrow.BadToken.selector, STRANGER, escrow, address(0x02));
+    }
+
+    function testTokenRescueRefusesLyingToken() public {
+        NinseiEscrow escrow = fundedOrder();
+        vm.warp(T1);
+        escrow.refund(HALF_LOCKER);
+        expectTokenRescueRevert(NinseiEscrow.TransferFailed.selector, STRANGER, escrow, address(new LyingToken()));
+        expectTokenRescueRevert(
+            NinseiEscrow.TransferFailed.selector, STRANGER, escrow, address(new TokenWithoutTransfer())
+        );
+    }
+
+    function testTokenRescueWithNothingReverts() public {
+        TestToken token = new TestToken();
+        NinseiEscrow escrow = fundedOrder();
+        vm.warp(T1);
+        escrow.refund(HALF_LOCKER);
+        expectTokenRescueRevert(NinseiEscrow.NothingToRescue.selector, STRANGER, escrow, address(token));
+    }
+
+    // =====================================================================================
+    // 7) THE FACTORY
+    // =====================================================================================
+
+    function testFactoryPredictsAndFundsInOneTx() public {
+        NinseiEscrowFactory factory = new NinseiEscrowFactory();
+        OrderQuote.Quote memory q = buyQuote(AMOUNT, 0, FEE_TO);
+        q.locker = address(this); // on the factory, msg.sender deposits
+        q.salt = keccak256("order-1");
+        // A SIGNATURE UNDER THE FACTORY'S DOMAIN: the escrow takes verifyingContract = msg.sender, that is, the factory address.
+        (bytes32 r, bytes32 s, uint8 v) = signFor(q, address(factory));
+
+        address predicted = factory.predict(q, r, s, v, commitOf(HALF_LOCKER), PT_LOCKER, PT_VIEW_LOCKER);
+        vm.deal(address(this), AMOUNT);
+        address created =
+            factory.createOrderAndFund{value: AMOUNT}(q, r, s, v, commitOf(HALF_LOCKER), PT_LOCKER, PT_VIEW_LOCKER);
+        require(created == predicted, "predict must match createOrderAndFund");
+
+        NinseiEscrow escrow = NinseiEscrow(payable(created));
+        (bool funded,,, uint256 balance) = escrow.status();
+        require(funded && balance == AMOUNT, "one-transaction funding must work");
+        require(escrow.edPointClaimer() == PT_CLAIMER, "the claimer point must be stored");
+        // THE FEE IS CREDITED TO THE CASHIER FROM THE CONDITIONS, NOT TO THE FACTORY'S CASHIER: the factory mints no cashier at all.
+        require(escrow.cashier() == address(vault), "the escrow must take the cashier from the quote's terms");
+    }
+
+    /// @dev ONLY THE LOCKER NAMED IN THE QUOTE MAY DEPOSIT: otherwise one party would send the money while the
+    /// `locker` role went to another.
+    function testFactoryRejectsFunderThatIsNotTheQuotedLocker() public {
+        NinseiEscrowFactory factory = new NinseiEscrowFactory();
+        OrderQuote.Quote memory q = buyQuote(AMOUNT, 0, FEE_TO); // q.locker == LOCKER, while the test deposits
+        (bytes32 r, bytes32 s, uint8 v) = sign(q);
+        vm.deal(address(this), AMOUNT);
+        bool fails;
+        try factory.createOrderAndFund{value: AMOUNT}(q, r, s, v, commitOf(HALF_LOCKER), PT_LOCKER, PT_VIEW_LOCKER) {
+            fails = false;
+        } catch {
+            fails = true;
+        }
+        require(fails, "only the quoted locker may fund the order");
+    }
+
+    function testFactoryRejectsZeroValue() public {
+        NinseiEscrowFactory factory = new NinseiEscrowFactory();
+        OrderQuote.Quote memory q = buyQuote(AMOUNT, 0, FEE_TO);
+        q.locker = address(this);
+        (bytes32 r, bytes32 s, uint8 v) = sign(q);
+        bool fails;
+        try factory.createOrderAndFund(q, r, s, v, commitOf(HALF_LOCKER), PT_LOCKER, PT_VIEW_LOCKER) {
+            fails = false;
+        } catch {
+            fails = true;
+        }
+        require(fails, "zero value must be rejected");
+    }
+
+    function testSameTermsGiveSameAddress() public {
+        NinseiEscrowFactory factory = new NinseiEscrowFactory();
+        OrderQuote.Quote memory q = buyQuote(AMOUNT, 0, FEE_TO);
+        q.locker = address(this);
+        q.salt = keccak256("order-3");
+        (bytes32 r, bytes32 s, uint8 v) = signFor(q, address(factory));
+        vm.deal(address(this), AMOUNT * 2);
+        address first =
+            factory.createOrderAndFund{value: AMOUNT}(q, r, s, v, commitOf(HALF_LOCKER), PT_LOCKER, PT_VIEW_LOCKER);
+        address same = factory.predict(q, r, s, v, commitOf(HALF_LOCKER), PT_LOCKER, PT_VIEW_LOCKER);
+        require(first == same, "the same terms give the same address");
+        require(NinseiEscrow(payable(first)).termsHash() != bytes32(0), "terms must be non-zero");
+    }
+
+    /// @dev THE DEPOSITOR BY SIGNATURE (issue #97, part A): ANYONE may send the transaction, while the depositor
+    /// of record is whoever signed the QUOTE DIGEST. Both the positive path and the refusals are checked: a foreign
+    /// signature, a signature for another factory, a repeat submission. `markReady`/`refund` stay with `locker` by address.
+    function testFactoryByDepositorSignatureAnyoneCanSend() public {
+        NinseiEscrowFactory factory = new NinseiEscrowFactory();
+        OrderQuote.Quote memory q = buyQuote(AMOUNT, 0, FEE_TO);
+        q.locker = depositorAddr();
+        q.salt = keccak256("depositor-order-1");
+        (bytes32 r, bytes32 s, uint8 v) = signFor(q, address(factory));
+        (uint8 dv, bytes32 dr, bytes32 ds) =
+            vm.sign(DEPOSITOR_PK, OrderQuote.digest(q, address(factory), block.chainid));
+
+        address predicted = factory.predict(q, r, s, v, commitOf(HALF_LOCKER), PT_LOCKER, PT_VIEW_LOCKER);
+        vm.deal(STRANGER, AMOUNT);
+        vm.prank(STRANGER); // THE SENDER IS NOT THE DEPOSITOR
+        address created = factory.createOrderAndFundByDepositor{value: AMOUNT}(
+            q, r, s, v, dr, ds, dv, commitOf(HALF_LOCKER), PT_LOCKER, PT_VIEW_LOCKER
+        );
+        require(created == predicted, "the depositor path must give the same predicted address");
+        NinseiEscrow escrow = NinseiEscrow(payable(created));
+        require(escrow.locker() == depositorAddr(), "the signer must be recorded as the depositor");
+
+        // A REPEAT SUBMISSION: a second CREATE2 on the same salt is rejected by the EVM (the address is taken).
+        vm.deal(STRANGER, AMOUNT);
+        vm.prank(STRANGER);
+        bool repeated;
+        try factory.createOrderAndFundByDepositor{value: AMOUNT}(
+            q, r, s, v, dr, ds, dv, commitOf(HALF_LOCKER), PT_LOCKER, PT_VIEW_LOCKER
+        ) {
+            repeated = false;
+        } catch {
+            repeated = true;
+        }
+        require(repeated, "a repeated send must not create a second order");
+
+        // THE DEPOSITOR ROLE STAYS WITH THE SIGNER: they, and only they, mark readiness.
+        vm.prank(STRANGER);
+        bool strangerReady;
+        try escrow.markReady() {
+            strangerReady = false;
+        } catch {
+            strangerReady = true;
+        }
+        require(strangerReady, "a stranger must not mark ready");
+        vm.prank(depositorAddr());
+        escrow.markReady();
+        vm.warp(MID);
+        vm.prank(providerAddr());
+        escrow.claim(HALF_CLAIMER);
+        require(providerAddr().balance == AMOUNT, "the provider must be paid");
+    }
+
+    function testFactoryByDepositorRefusesForeignSignatures() public {
+        NinseiEscrowFactory factory = new NinseiEscrowFactory();
+        NinseiEscrowFactory other = new NinseiEscrowFactory();
+        OrderQuote.Quote memory q = buyQuote(AMOUNT, 0, FEE_TO);
+        q.locker = depositorAddr();
+        q.salt = keccak256("depositor-order-2");
+        (bytes32 r, bytes32 s, uint8 v) = signFor(q, address(factory));
+
+        // 1) A SIGNATURE BY A FOREIGN KEY: the provider signed, but the depositor of record is named depositor.
+        (uint8 wv, bytes32 wr, bytes32 ws) = vm.sign(PROVIDER_PK, OrderQuote.digest(q, address(factory), block.chainid));
+        vm.deal(address(this), AMOUNT);
+        bool foreignKey;
+        try factory.createOrderAndFundByDepositor{value: AMOUNT}(
+            q, r, s, v, wr, ws, wv, commitOf(HALF_LOCKER), PT_LOCKER, PT_VIEW_LOCKER
+        ) {
+            foreignKey = false;
+        } catch {
+            foreignKey = true;
+        }
+        require(foreignKey, "a depositor signature from another key must be refused");
+
+        // 2) A SIGNATURE FOR ANOTHER FACTORY: a different domain (verifyingContract), it will not recover here.
+        (uint8 ov, bytes32 orr, bytes32 os_) =
+            vm.sign(DEPOSITOR_PK, OrderQuote.digest(q, address(other), block.chainid));
+        vm.deal(address(this), AMOUNT);
+        bool foreignFactory;
+        try factory.createOrderAndFundByDepositor{value: AMOUNT}(
+            q, r, s, v, orr, os_, ov, commitOf(HALF_LOCKER), PT_LOCKER, PT_VIEW_LOCKER
+        ) {
+            foreignFactory = false;
+        } catch {
+            foreignFactory = true;
+        }
+        require(foreignFactory, "a depositor signature for another factory must be refused");
+    }
+
+    /// @dev THE CASHIER IS PART OF termsHash. The digest is compared against a MIRROR of the formula: remove the
+    /// cashier from termsHash in the contract - and this equality stops holding (the breaking run catches exactly that edit).
+    function testCashierIsBoundIntoTermsHash() public {
+        NinseiEscrowFactory factory = new NinseiEscrowFactory();
+        OrderQuote.Quote memory q = buyQuote(AMOUNT, 0, FEE_TO);
+        q.locker = address(this);
+        q.salt = keccak256("cashier-order");
+        // THE CASHIER MUST NOW BE A CANONICAL NinseiFeeVault (#122), so "another cashier" is a SECOND instance of the
+        // same code: a different address, the same code, and termsHash must still differ.
+        NinseiFeeVault otherVault = new NinseiFeeVault();
+        q.cashier = address(otherVault);
+        (bytes32 r, bytes32 s, uint8 v) = signFor(q, address(factory));
+        vm.deal(address(this), AMOUNT);
+        address created =
+            factory.createOrderAndFund{value: AMOUNT}(q, r, s, v, commitOf(HALF_LOCKER), PT_LOCKER, PT_VIEW_LOCKER);
+        NinseiEscrow escrow = NinseiEscrow(payable(created));
+        require(escrow.cashier() == address(otherVault), "the quote's cashier must be stored");
+
+        bytes32 expected = keccak256(
+            abi.encode(
+                q.locker,
+                providerAddr(),
+                commitOf(HALF_LOCKER),
+                commitOf(HALF_CLAIMER),
+                PT_LOCKER,
+                PT_CLAIMER,
+                PT_VIEW_LOCKER,
+                AMOUNT,
+                READY_BY,
+                T1,
+                created,
+                block.chainid,
+                registry,
+                address(otherVault),
+                uint16(0),
+                uint256(0),
+                FEE_TO
+            )
+        );
+        require(escrow.termsHash() == expected, "cashier must be inside termsHash");
+    }
+
+    function testDifferentPointsGiveDifferentTerms() public {
+        NinseiEscrowFactory factory = new NinseiEscrowFactory();
+        OrderQuote.Quote memory q = buyQuote(AMOUNT, 0, FEE_TO);
+        q.locker = address(this);
+        q.salt = keccak256("order-4");
+        (bytes32 r, bytes32 s, uint8 v) = signFor(q, address(factory));
+        vm.deal(address(this), AMOUNT * 2);
+        address first =
+            factory.createOrderAndFund{value: AMOUNT}(q, r, s, v, commitOf(HALF_LOCKER), PT_LOCKER, PT_VIEW_LOCKER);
+        OrderQuote.Quote memory q2 = buyQuote(AMOUNT, 0, FEE_TO);
+        q2.locker = address(this);
+        q2.salt = keccak256("order-5");
+        (bytes32 r2, bytes32 s2, uint8 v2) = signFor(q2, address(factory));
+        address other = factory.createOrderAndFund{value: AMOUNT}(
+            q2, r2, s2, v2, commitOf(HALF_LOCKER), keccak256("other-point"), PT_VIEW_LOCKER
+        );
+        require(first != other, "different points must give different addresses");
+        require(
+            NinseiEscrow(payable(first)).termsHash() != NinseiEscrow(payable(other)).termsHash(),
+            "different points must give different terms"
+        );
+    }
+
+    /// @dev THE REVERSE DIRECTION (XMR -> ETH): the PROVIDER funds the escrow and the USER takes it.
+    /// The contract needs no change for this - it has ROLES, not a direction. The fee is paid by the user
+    /// BY DEDUCTION FROM THE PAYOUT (see testSellFeeIsDeductedFromPayoutAndCredited).
+    function testReverseRolesProviderFundsUserClaims() public {
+        NinseiEscrow escrow = fundedSell(0, FEE_TO);
+        require(escrow.locker() == providerAddr(), "the provider must be the locker");
+        require(escrow.claimer() == USER, "the user must be the claimer");
+
+        vm.warp(READY_BY - 100);
+        bool earlyClaim;
+        vm.prank(USER);
+        try escrow.claim(HALF_CLAIMER) {
+            earlyClaim = false;
+        } catch {
+            earlyClaim = true;
+        }
+        require(earlyClaim, "claim must wait for ready");
+
+        vm.prank(providerAddr());
+        escrow.markReady();
+        vm.warp(MID);
+        vm.prank(USER);
+        escrow.claim(HALF_CLAIMER);
+        require(USER.balance == AMOUNT, "the user must be paid");
+        require(
+            escrow.revealedHalf() == HALF_CLAIMER && escrow.revealedByClaimer(), "the claimer half must be published"
+        );
+    }
+
+    function testReverseRolesRefundPublishesProviderHalf() public {
+        NinseiEscrow escrow = fundedSell(0, FEE_TO);
+        vm.warp(T1);
+        vm.prank(STRANGER);
+        escrow.refund(HALF_LOCKER);
+        require(providerAddr().balance == AMOUNT, "the provider must get the ETH back");
+        require(
+            escrow.revealedHalf() == HALF_LOCKER && !escrow.revealedByClaimer(), "the provider's half must be published"
+        );
+    }
+
+    // =====================================================================================
+    // 15) #122: THE CASHIER FROM THE CONDITIONS - FOREIGN CODE MUST NOT BREAK THE CLAIM
+    // =====================================================================================
+
+    /// @dev Removing the codehash check in the constructor reddens THIS test: a twin cashier (the same `depositFor`,
+    /// a different code) would be accepted into the order, and its revert would break `claim` - with the claimer's half in the calldata.
+    function testCashierWithForeignCodeIsRejectedAtCreation() public {
+        OrderQuote.Quote memory q = buyQuote(AMOUNT, FEE_BPS, FEE_TO);
+        q.cashier = address(new RevertingCashier()); // the same method, a foreign code
+        uint256 need = AMOUNT + AMOUNT * FEE_BPS / 10000;
+        vm.deal(address(this), need);
+        bool fails = !tryCreate(q, commitOf(HALF_LOCKER), need);
+        require(fails, "a cashier whose code is not the canonical vault must be rejected at creation");
+    }
+
+    /// @dev The same refusal for an address WITHOUT CODE: an EOA's code hash is not the cashier's code hash.
+    function testCashierWithoutCodeIsRejected() public {
+        OrderQuote.Quote memory q = buyQuote(AMOUNT, FEE_BPS, FEE_TO);
+        q.cashier = STRANGER; // an address without code
+        uint256 need = AMOUNT + AMOUNT * FEE_BPS / 10000;
+        vm.deal(address(this), need);
+        bool fails = !tryCreate(q, commitOf(HALF_LOCKER), need);
+        require(fails, "a cashier without code must be rejected");
+    }
+
+    /// @dev THE CONTROL AND THE MAIN CONSEQUENCE: the canonical cashier is accepted, and a `claim` with a non-zero
+    /// fee goes through, with the fee CREDITED. A foreign cashier can no longer be in an order at all - a foreign code's
+    /// refusal obstructs neither the claim nor the reveal of the half.
+    function testCanonicalVaultIsAcceptedAndClaimCreditsIt() public {
+        NinseiEscrow escrow = fundedBuy(FEE_BPS, FEE_TO);
+        uint256 fee = AMOUNT * FEE_BPS / 10000;
+        uint256 pushBefore = FEE_TO.balance;
+        vm.warp(MID); // claim window: a claim is valid even without the mark (#88)
+        escrow.claim(HALF_CLAIMER);
+        require(escrow.revealedHalf() == HALF_CLAIMER, "the claim must reveal the half");
+        require(vault.balanceOf(FEE_TO) == fee, "the canonical vault must be credited with the fee");
+        require(FEE_TO.balance == pushBefore, "the fee must be credited, not pushed");
+    }
+
+    // =====================================================================================
+    // 16) #123: A COMMITMENT-POINT - A GARBAGE HALF NO LONGER OPENS THE ESCROW
+    // =====================================================================================
+
+    /// @dev THE MAIN TEST OF #123. The ETH depositor commits to `keccak256(GARBAGE)` and a GENUINE point.
+    /// The OLD contract (checks `keccak256(half) == commit`) would have accepted a refund with the garbage half, returned
+    /// the ETH and locked the counterparty's XMR. The new one checks the POINT with the `ecrecover` trick - garbage has none.
+    /// Returning the check to the old formula reddens THIS test: the refund would go through.
+    function testJunkHalfThatMatchedTheOldKeccakCommitDoesNotRefund() public {
+        bytes32 junk = bytes32(uint256(0xdeadbeef));
+        bytes32 oldStyle = keccak256(abi.encodePacked(junk)); // exactly what the OLD contract would have accepted
+        OrderQuote.Quote memory q = buyQuote(AMOUNT, 0, FEE_TO);
+        vm.deal(address(this), AMOUNT);
+        NinseiEscrow escrow = createWith(q, oldStyle, AMOUNT); // creation does not check the link - that was the hole
+        bool fails;
+        try escrow.refund(junk) {
+            fails = false;
+        } catch {
+            fails = true;
+        }
+        require(fails, "a half that only matched the old keccak commitment must not open the escrow");
+        (bool funded, bool claimed, bool refunded,) = escrow.status();
+        require(funded && !claimed && !refunded, "the escrow must stay open: no refund happened");
+    }
+
+    /// @dev THE CLAIM MIRROR: the claimer's garbage half (in the old style) does not take the ETH.
+    function testJunkClaimerHalfThatMatchedTheOldKeccakCommitDoesNotClaim() public {
+        bytes32 junk = bytes32(uint256(0xfeed));
+        OrderQuote.Quote memory q = buyQuote(AMOUNT, 0, FEE_TO);
+        q.commitHalfClaimer = keccak256(abi.encodePacked(junk)); // the old commitment style
+        vm.deal(address(this), AMOUNT);
+        NinseiEscrow escrow = createWith(q, commitOf(HALF_LOCKER), AMOUNT);
+        vm.warp(MID);
+        bool fails;
+        try escrow.claim(junk) {
+            fails = false;
+        } catch {
+            fails = true;
+        }
+        require(fails, "a junk claimer half must not claim");
+    }
+
+    /// @dev CONTROL: an honest half (whose point gives the commitment) opens the refund and is published.
+    function testCommittedPointHalfRefunds() public {
+        NinseiEscrow escrow = fundedBuy(0, FEE_TO);
+        escrow.refund(HALF_LOCKER);
+        require(
+            escrow.revealedHalf() == HALF_LOCKER && !escrow.revealedByClaimer(),
+            "the committed half must refund and be published"
+        );
+    }
+
+    /// @dev THE OTHER SIDE'S half does not answer the commitment-point - a refusal (the same `BadHalf` branch).
+    function testHalfOfTheOtherSideIsRejected() public {
+        NinseiEscrow escrow = fundedBuy(0, FEE_TO);
+        bool fails;
+        try escrow.refund(HALF_CLAIMER) {
+            fails = false;
+        } catch {
+            fails = true;
+        }
+        require(fails, "the other side's half must not refund");
+    }
+}

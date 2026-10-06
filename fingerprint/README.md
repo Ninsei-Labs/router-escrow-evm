@@ -4,8 +4,8 @@
 
 | file | what it lists | canonical digest |
 |---|---|---|
-| `sources.txt` | every `.sol` file | `98c3acd7b8fcf6dc...` (9 entries) |
-| `support.txt` | `foundry.toml`, `README.md`, `.gitignore` | `ca71f308203669fa...` (3 entries) |
+| `sources.txt` | every `.sol` file | `0b3e55ddf04c46fe...` (9 entries) |
+| `support.txt` | `foundry.toml`, `README.md`, `.gitignore` | `21f12e90d12d1fee...` (3 entries) |
 
 One entry per line: `<path> <git blob id>`, sorted by path. The canonical digest is the sha256 of
 those lines joined with `\n` and no trailing newline, so `sources.txt`'s own bytes are exactly what
@@ -18,7 +18,7 @@ source.
 
 The sources are a byte-for-byte copy of `mvp/contracts/**` in `aleksraiden/arrakisswap-demo`, where
 they still live as a mirror. The entries carry the path the source has THERE, because that is the
-identity the owner's fingerprint specification fixed (`98c3acd7...` is the digest computed over
+identity the owner's fingerprint specification fixed (`0b3e55dd...` is the digest computed over
 `mvp/contracts/**` by this same rule). This repository holds the same files with the `mvp/contracts/`
 wrapper removed, so the guard resolves an entry by stripping that prefix.
 

@@ -1,46 +1,44 @@
 // SPDX-License-Identifier: MIT
 pragma solidity ^0.8.24;
 
-import {ArrakisEscrowFactory} from "../ArrakisEscrowFactory.sol";
-import {ArrakisMakerRegistry} from "../ArrakisMakerRegistry.sol";
-import {ArrakisFeeVault} from "../ArrakisFeeVault.sol";
+import {NinseiEscrowFactory} from "../NinseiEscrowFactory.sol";
+import {NinseiMakerRegistry} from "../NinseiMakerRegistry.sol";
+import {NinseiFeeVault} from "../NinseiFeeVault.sol";
 
-/// @dev Минимальный интерфейс чит-кодов Foundry. Объявлен здесь, а не взят из forge-std, по тому же
-/// правилу, что и в тестах: у проекта ноль внешних зависимостей, включая скрипты.
+/// @dev A minimal Foundry cheat-code interface. Declared here rather than taken from forge-std, by the same
+/// rule as in the tests: the project has zero external dependencies, scripts included.
 interface Vm {
     function startBroadcast() external;
     function stopBroadcast() external;
     function envOr(string calldata name, bool defaultValue) external view returns (bool);
 }
 
-/// @title Деплой ArrakisSwap: фабрика эскроу и (по желанию) реестр мейкеров
+/// @title Deployment: the escrow factory and (optionally) the maker registry
 ///
-/// ЧТО ИЗМЕНИЛОСЬ. Роутера комиссии больше нет: ставка и получатель теперь часть ПОДПИСАННЫХ условий
-/// ордера (решение #76), поэтому фабрике нечем и не за чем настраиваться - она разворачивается без
-/// аргументов. КАССУ ФАБРИКА НЕ ЗАВОДИТ (#103): адрес кассы приходит в САМОЙ котировке (поле `cashier`) и
-/// входит в `termsHash`. Здесь разворачивается ОДНА касса ИНТЕРФЕЙСА - тот самый адрес, который интерфейс
-/// называет в котировках, чтобы комиссия со всех мейкеров собиралась в одном месте.
+/// WHAT CHANGED. The fee router is gone: the rate and the recipient are now part of the SIGNED order conditions
+/// (decision #76), so the factory has nothing and no reason to configure - it deploys without arguments.
+/// THE FACTORY DOES NOT MINT THE CASHIER (#103): the cashier address arrives in the QUOTE itself (field `cashier`)
+/// and is part of `termsHash`. What is deployed here is ONE interface cashier - the very address the interface
+/// names in quotes, so that the fee from all makers is collected in one place.
 ///
-/// Запуск (dry-run):
-///   forge script mvp/contracts/script/Deploy.s.sol --rpc-url <rpc> --sender <адрес>
-/// Реальный деплой:
+/// Run (dry-run):
+///   forge script mvp/contracts/script/Deploy.s.sol --rpc-url <rpc> --sender <address>
+/// Real deployment:
 ///   DEPLOY_REGISTRY=true forge script mvp/contracts/script/Deploy.s.sol \
-///     --rpc-url <rpc> --account testnet-deployer --sender <адрес> --broadcast
+///     --rpc-url <rpc> --account testnet-deployer --sender <address> --broadcast
 contract Deploy {
     Vm private constant vm = Vm(address(uint160(uint256(keccak256("hevm cheat code")))));
 
-    /// @return factory адрес фабрики эскроу (его прописывают фронтенд и узел)
-    /// @return registry адрес реестра мейкеров; нулевой, если его не просили
-    /// @return cashier адрес кассы комиссии интерфейса (её называют в условиях ордера)
+    /// @return factory the escrow factory address (written into the frontend and the node)
     function run() external returns (address factory, address registry, address cashier) {
         bool alsoRegistry = vm.envOr("DEPLOY_REGISTRY", false);
         vm.startBroadcast();
-        factory = address(new ArrakisEscrowFactory());
-        // КАССА ИНТЕРФЕЙСА: одна на всех мейкеров, без владельца, счётом по получателям. Её адрес уходит
-        // в котировку (поле `cashier`), а не берётся из фабрики.
-        cashier = address(new ArrakisFeeVault());
+        factory = address(new NinseiEscrowFactory());
+        // THE INTERFACE CASHIER: one for all makers, ownerless, credited per recipient. Its address goes
+        // into the quote (field `cashier`), not taken from the factory.
+        cashier = address(new NinseiFeeVault());
         if (alsoRegistry) {
-            registry = address(new ArrakisMakerRegistry());
+            registry = address(new NinseiMakerRegistry());
         }
         vm.stopBroadcast();
     }

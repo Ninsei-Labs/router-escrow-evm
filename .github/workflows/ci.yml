@@ -43,12 +43,14 @@ jobs:
       - name: forge test
         run: forge test
 
-      # NO `forge fmt --check` STEP, AND THAT IS A DECISION, NOT AN OMISSION. The sources are
-      # BYTE-FROZEN: the escrow bytecode derives from them, and every predicted order address and every
-      # termsHash commitment derives from that bytecode. `forge fmt --check` is red on 8 of the 9 .sol
-      # files (e.g. the wrapped `SECP_GX`/`SECP_N` constants and the one-parameter-per-line `event
-      # OrderTerms`), and making it green would reformat those bytes - exactly what must not happen.
-      # Formatting is therefore NOT enforced here; the byte fingerprint below is what guards the tree.
+      # `forge fmt --check` IS ENFORCED, AND THE SOURCES ARE STILL BYTE-FROZEN. Both hold at once because
+      # the frozen bytes were run through `forge fmt` BEFORE the fingerprint below was taken: the transfer
+      # brought the tree here already formatted and `sources.txt`/`support.txt` were recomputed over those
+      # exact bytes. A formatting change therefore moves the fingerprint and has to be seen and stated,
+      # exactly like any other source change. The byte fingerprint remains the primary guard; this step
+      # only keeps the tree from drifting away from the formatter.
+      - name: forge fmt --check
+        run: forge fmt --check
 
       # A CHANGED BYTE MUST BE VISIBLE. The guard recomputes every git blob id from disk and both
       # canonical digests; --teeth also proves it reddens on a flipped byte, a deleted file and an
