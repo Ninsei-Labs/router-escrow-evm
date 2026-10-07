@@ -1872,19 +1872,15 @@ contract NinseiEscrowTest {
         vm.deal(LOCKER, 3 * AMOUNT);
         vm.prank(LOCKER);
         NinseiEscrow ea = NinseiEscrow(
-            payable(
-                factory.createOrderAndFund{value: AMOUNT}(
+            payable(factory.createOrderAndFund{value: AMOUNT}(
                     a, ar, as_, av, commitOf(HALF_LOCKER), PT_LOCKER, PT_VIEW_LOCKER
-                )
-            )
+                ))
         );
         vm.prank(LOCKER);
         NinseiEscrow eb = NinseiEscrow(
-            payable(
-                factory.createOrderAndFund{value: 2 * AMOUNT}(
+            payable(factory.createOrderAndFund{value: 2 * AMOUNT}(
                     b, br, bs, bv, commitOf(HALF_LOCKER), PT_LOCKER, PT_VIEW_LOCKER
-                )
-            )
+                ))
         );
         require(address(ea) != address(eb), "two orders must live at two addresses");
         require(ea.amount() == AMOUNT && eb.amount() == 2 * AMOUNT, "each clone must carry its own terms");
@@ -2046,11 +2042,9 @@ contract NinseiEscrowTest {
 
         uint256 g0 = gasleft();
         NinseiEscrow escrow = NinseiEscrow(
-            payable(
-                factory.createOrderAndFund{value: AMOUNT}(
+            payable(factory.createOrderAndFund{value: AMOUNT}(
                     q, r, s, v, commitOf(HALF_LOCKER), PT_LOCKER, PT_VIEW_LOCKER
-                )
-            )
+                ))
         );
         emit GasMeasured("createOrderAndFund", g0 - gasleft());
 

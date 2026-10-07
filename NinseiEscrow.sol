@@ -692,7 +692,12 @@ contract NinseiEscrow {
     }
 
     /// @notice The state in one call (for the frontend and the watchtower): funded, claimed, refunded, balance.
-    function status() external view onlyClone returns (bool isFunded, bool isClaimed, bool isRefunded, uint256 balance) {
+    function status()
+        external
+        view
+        onlyClone
+        returns (bool isFunded, bool isClaimed, bool isRefunded, uint256 balance)
+    {
         return (funded, claimed, refunded, address(this).balance);
     }
 }

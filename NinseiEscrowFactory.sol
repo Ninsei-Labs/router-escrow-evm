@@ -133,8 +133,9 @@ contract NinseiEscrowFactory {
         bytes32 edPointLocker,
         bytes32 edViewPointLocker
     ) external view returns (address) {
-        bytes32 initCodeHash =
-            keccak256(_cloneInitCode(quote, sigR, sigS, sigV, commitHalfLocker, edPointLocker, edViewPointLocker));
+        bytes32 initCodeHash = keccak256(
+            _cloneInitCode(quote, sigR, sigS, sigV, commitHalfLocker, edPointLocker, edViewPointLocker)
+        );
         return
             address(
                 uint160(uint256(keccak256(abi.encodePacked(bytes1(0xff), address(this), quote.salt, initCodeHash))))
@@ -196,7 +197,8 @@ contract NinseiEscrowFactory {
         if (impl.code.length == 0) revert ImplementationHasNoCode();
         if (impl.codehash != implementationCodeHash) revert ImplementationCodeMismatch();
 
-        bytes memory initCode = _cloneInitCode(quote, sigR, sigS, sigV, commitHalfLocker, edPointLocker, edViewPointLocker);
+        bytes memory initCode =
+            _cloneInitCode(quote, sigR, sigS, sigV, commitHalfLocker, edPointLocker, edViewPointLocker);
         bytes32 salt = quote.salt;
         assembly ("memory-safe") {
             escrow := create2(0, add(initCode, 0x20), mload(initCode), salt)
@@ -222,8 +224,9 @@ contract NinseiEscrowFactory {
         bytes32 edPointLocker,
         bytes32 edViewPointLocker
     ) private view returns (bytes memory) {
-        bytes memory conditions =
-            abi.encode(quote, sigR, sigS, sigV, commitHalfLocker, edPointLocker, edViewPointLocker);
+        bytes memory conditions = abi.encode(
+            quote, sigR, sigS, sigV, commitHalfLocker, edPointLocker, edViewPointLocker
+        );
         bytes memory proxy = abi.encodePacked(
             hex"363d3d373d3d3d363d73", // the EIP-1167 proxy prologue
             implementation,
