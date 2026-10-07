@@ -151,5 +151,5 @@ if (process.argv.includes("--teeth")) {
 }
 
 console.log("");
-console.log(fails.length ? "ПРОВАЛОВ: " + fails.length + " (пройдено " + pass + ")" : "source fingerprint: " + pass + " checks passed.");
+console.log(fails.length ? "FAILED: " + fails.length + " (passed " + pass + ")" : "source fingerprint: " + pass + " checks passed.");
 process.exit(fails.length ? 1 : 0);
