@@ -20,53 +20,56 @@ interface IFeeVault {
 
 /// @title NinseiEscrow - the escrow of a single XMR<->EVM deal
 ///
-/// WHAT IT IS. One contract = one order. One side deposits native ETH, the other takes it by presenting THEIR
-/// HALF of the Monero spend key. That half becomes public in the process - and that is exactly what ties the
-/// EVM leg to the Monero leg: from the two halves the sides assemble the key to the shared address.
-/// Analysis: .hermes/docs/27-half-release-by-settlement.md.
+/// WHAT IT IS. One order = one contract. Since issue #114 that contract is a CLONE: the factory deploys ONE
+/// implementation of this code and then, per order, a minimal proxy (EIP-1167) of it. The clone keeps its own
+/// storage (its state) and its own balance (its money) while the CODE is shared - a copy of ~45 bytes of proxy
+/// per order instead of a whole contract. The order conditions are NOT stored: they are appended to the
+/// clone's own runtime code by the factory, so reading a field is a read of `address(this).code`, not an
+/// SLOAD, and the birth of an order writes no condition to storage. That is the whole reason the conditions
+/// live in the code: it keeps `createOrderAndFund` cheap while keeping every getter a getter.
 ///
-/// WHAT IS NOT HERE. No owner, no admin functions, no upgrade, no proxy, no oracle, no pause. The maker
-/// registry is NOT a contract setting: it comes in the order conditions and is part of termsHash.
+/// THE ADDRESS IS STILL THE CONDITIONS. The clone is created with CREATE2, and the conditions (the quote, the
+/// signature, the depositor's three fields) are part of the init code - exactly as they were part of the full
+/// contract's init code before. `predict` therefore keeps working, and two different conditions still give two
+/// different addresses.
 ///
-/// THE SIGNED QUOTE IS VERIFIED HERE, NOT IN THE CLIENT. When an order is born the escrow recovers the signer
-/// of the EIP-712 quote (the format in OrderQuote.sol, the same as on the node and in the SDK), requires it to
-/// be exactly the key named in the quote, and requires that key, by the REGISTRY FROM THE CONDITIONS, to belong
-/// to the declared provider: providerOf(quoteKey) == provider. Without this the signature would vouch for itself.
+/// WHAT IT IS NOT. No owner, no admin functions, no upgrade, no upgradeable proxy: the implementation address
+/// is fixed and checked by the factory (and by clients) against a code hash. No oracle, no pause.
 ///
-/// THE CENTRAL DECISION: THE FUNCTION THAT MOVES THE ETH IS THE ONE THAT RELEASES THE HALF. The half used to
-/// sit in the contract encrypted and be opened by the recipient at once - hence a race that no deadlines cured.
-/// Now the half is not pre-transferred: settlement itself publishes it. `claim` publishes the half of whoever
-/// takes the ETH; `refund` - of whoever deposited it. Hence the property: without their own half nobody can
-/// take the Monero, and taking the ETH without giving the Monero is impossible, because the half leaves exactly
-/// together with the ETH.
+/// THE SIGNED QUOTE IS VERIFIED AT BIRTH, NOT IN THE CLIENT. `initialize` recovers the signer of the EIP-712
+/// quote (the format in OrderQuote.sol, the same as on the node and in the SDK), requires it to be exactly the
+/// key named in the quote, and requires that key, by the REGISTRY FROM THE CONDITIONS, to belong to the
+/// declared provider: providerOf(quoteKey) == provider. Without this the signature would vouch for itself.
+///
+/// THE CENTRAL DECISION: THE FUNCTION THAT MOVES THE ETH IS THE ONE THAT RELEASES THE HALF. `claim` publishes
+/// the half of whoever takes the ETH; `refund` - of whoever deposited it. Hence the property: without their own
+/// half nobody can take the Monero, and taking the ETH without giving the Monero is impossible, because the
+/// half leaves exactly together with the ETH.
 ///
 /// THERE ARE TWO DEADLINES, AND AT EVERY MOMENT EXACTLY ONE ACTION IS VALID (the Athanor/COMIT rule, issue #88).
 /// - `readyBy`: before it the `locker` either marks `ready` ("I see the XMR") OR refunds their ETH while there
-///   is no mark. This is the only window where the DEPOSITOR decides: they must either mark the arrival or exit.
-///   `claim` here is allowed ONLY with `ready` set.
+///   is no mark. `claim` here is allowed ONLY with `ready` set.
 /// - from `readyBy` to `t1`: `claim` is open EVEN WITHOUT `ready` - the second side takes the ETH with their
 ///   half if the depositor did not move. There is no refund in this window for anyone.
 /// - from `t1`: `claim` is closed, `refund` is open to anyone (the watchtower role), and the recipient is always `locker`.
-/// THE WINDOWS DO NOT OVERLAP BY A SINGLE SECOND: `claim` requires `ready || now >= readyBy`, while `refund` is
-/// open only with `!ready` BEFORE `readyBy` or after `t1`; an overlap would bring back a dispute decided by gas.
+/// THE WINDOWS DO NOT OVERLAP BY A SINGLE SECOND.
 ///
 /// WHY THE CLAIM IS OPEN BY TIME AFTER `readyBy`, EVEN THOUGH THE CONTRACT CANNOT SEE MONERO. The contract
 /// cannot verify that XMR was sent. So the claimer could in principle take the ETH without sending a single
 /// atom of XMR. This risk is ACCEPTED DELIBERATELY, but only as a consequence of the depositor's silence:
 /// taking the ETH without sending anything is possible ONLY if the depositor did NOT refund their ETH before
-/// `readyBy`. That is their duty (the same as in Athanor and COMIT), and both of our sides carry it out: the
-/// user sees a warning before paying and their client refunds the ETH itself, while the maker node is always
-/// online. In exchange a deadlock is gone: previously a silent depositor locked the counterparty's XMR until
-/// `t1`, and forever if they never returned.
-///
-/// AN IMPORTANT PROPERTY THAT THIS DOES NOT BREAK. `claim` publishes the CLAIMER's half. So a depositor who
-/// comes back later (for instance, a user with a recovery file) assembles the spend key from it and still
-/// withdraws their XMR. In COMIT, `punish` loses the XMR - here it does not.
+/// `readyBy`. That is their duty (the same as in Athanor and COMIT).
 ///
 /// WHAT THE CONTRACT STILL DOES NOT GUARANTEE. It does not verify that the half is TIED to the Monero address:
 /// ed25519 is absent from the EVM as a primitive. That tie is confirmed by a DLEQ proof, checked by the side
-/// that carries the risk, BEFORE acting (docs 20 §12 and 28). The contract here holds the money by the rules
-/// and makes the obligations immutable; it is not an arbiter of the half's correctness.
+/// that carries the risk, BEFORE acting (docs 20 §12 and 28).
+///
+/// THE DIRECT CALL TO THIS CODE IS REFUSED (issue #114, correction 1). The implementation is deployed once and
+/// never initialized; the escrow in an order is its clone. Were the implementation callable directly, a caller
+/// would reach the condition reader with `address(this)` being the implementation itself - and `_word` would
+/// return bytes of its own runtime tail. `onlyClone` closes that door: every external entry point requires the
+/// running contract to be a clone of the exact expected size, and the implementation (a full contract, never
+/// 845 bytes) is rejected by construction. Reading conditions through `code` is exactly why this guard is needed.
 contract NinseiEscrow {
     /// @notice The commitments did not match the presented half.
     error BadHalf();
@@ -115,76 +118,75 @@ contract NinseiEscrow {
     error TransferFailed();
     /// @notice The fee rate is above the cap.
     error FeeTooHigh(uint256 bps);
+    /// @notice The quote was already sealed into this clone: `initialize` is allowed exactly once (issue #114).
+    /// @dev A second `initialize` would try to overwrite the conditions of an order already born - but the
+    /// conditions of a clone are its code and cannot change; the flag is the explicit refusal, not a hint.
+    error AlreadyInitialized();
+    /// @notice Called on the IMPLEMENTATION rather than on a clone (issue #114, correction 1). The implementation
+    /// has no order: its conditions would be read from its own runtime tail. A direct call must refuse, not
+    /// silently hand back guessed bytes.
+    error DirectCall();
 
     /// @notice THE ONLY cap on the fee rate in basis points: 200 = 2%. It is not duplicated anywhere else.
-    /// @dev The rate now comes from the SIGNED order conditions rather than from a contract setting, so the cap
-    /// must sit where the fee is taken - in the escrow. A typo in a digit (3000 instead of 300) would cost a third
-    /// of a deal; 2% bounds the damage and leaves the fee policy room inside the cap.
+    /// @dev The rate comes from the SIGNED order conditions, so the cap must sit where the fee is taken - in
+    /// the escrow. A typo in a digit (3000 instead of 300) would cost a third of a deal; 2% bounds the damage.
     uint16 public constant MAX_FEE_BPS = 200;
 
     /// @notice The x-coordinate of the base point G on secp256k1. Needed by the `ecrecover` trick with which the
     /// chain checks that a revealed half answers the commitment-POINT (#123).
     uint256 private constant SECP_GX = 0x79BE667EF9DCBBAC55A06295CE870B07029BFCDB2DCE28D959F2815B16F81798;
-    /// @notice The order of the secp256k1 group: `half·gx` is reduced by it in the `ecrecover` trick.
+    /// @notice The order of the secp256k1 group: `half.gx` is reduced by it in the `ecrecover` trick.
     uint256 private constant SECP_N = 0xFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFEBAAEDCE6AF48A03BBFD25E8CD0364141;
 
-    /// @notice Who deposited the ETH. Only they set `ready`; the ETH is always refunded to them too.
-    address payable public immutable locker;
-    /// @notice Who takes the ETH by presenting their half.
-    address payable public immutable claimer;
+    // ============================================================================================
+    // THE CLONE LAYOUT (issue #114). The factory writes the order conditions into the clone's runtime
+    // code: after the 45-byte EIP-1167 proxy comes the ABI encoding of
+    // `(quote, sigR, sigS, sigV, commitHalfLocker, edPointLocker, edViewPointLocker)` - 25 words. The clone
+    // reads them back by copying from its own code. There is no second copy of the conditions, and nothing
+    // about them is written to storage.
+    // ============================================================================================
 
-    /// @notice The commitment to the half of whoever deposited ETH: `keccak256(x || y)` of the secp256k1 point
-    /// `half·G`, that is, the ADDRESS of that point. Not `keccak256(half)`: the commitment holds the POINT, and on
-    /// reveal the chain checks it with the `ecrecover` trick (`halfMatchesCommit`), not hash equality of a number (#123).
-    bytes32 public immutable commitHalfLocker;
-    /// @notice The commitment to the half of whoever takes the ETH: the same `keccak256` of the point `half·G`.
-    bytes32 public immutable commitHalfClaimer;
+    /// @notice The size of the minimal EIP-1167 proxy this escrow is appended to.
+    uint256 private constant CLONE_PROXY_SIZE = 45;
+    /// @notice How many 32-byte words of conditions the factory appends: 19 (the quote) + 3 (the signature)
+    /// + 3 (the depositor's fields).
+    uint256 private constant CONDITION_WORDS = 25;
+    /// @notice The exact runtime size of a clone. `onlyClone` compares against it, so a running contract whose
+    /// code is not a clone of this exact shape (first of all, the implementation itself) is refused.
+    uint256 private constant CLONE_CODE_SIZE = CLONE_PROXY_SIZE + CONDITION_WORDS * 32;
 
-    /// @notice The ed25519 public point of the half of whoever deposited ETH (P_a). Needed by a side to assemble the address.
-    bytes32 public immutable edPointLocker;
-    /// @notice The ed25519 public point of the claimer's half (P_b).
-    bytes32 public immutable edPointClaimer;
-    /// @notice The ed25519 public point of the locker's VIEW half (V_a).
-    /// @dev Needed by the claimer to assemble the shared Monero address FROM THE ORDER FIELDS: the address is the
-    /// sum of four points - the spend halves and the view halves. It is exactly as public as the address itself.
-    /// Revealing someone else's spend half for this is not required.
-    bytes32 public immutable edViewPointLocker;
+    // Condition word offsets inside the appended blob. The order is the field order of OrderQuote.Quote
+    // followed by the signature and the depositor's fields - abi.encode of a struct with only static members
+    // is the plain concatenation of their 32-byte words.
+    uint256 private constant W_PROVIDER = 0;
+    uint256 private constant W_QUOTE_KEY = 1;
+    uint256 private constant W_REGISTRY = 2;
+    uint256 private constant W_CASHIER = 3;
+    uint256 private constant W_LOCKER = 4;
+    uint256 private constant W_CLAIMER = 5;
+    uint256 private constant W_AMOUNT = 6;
+    uint256 private constant W_READY_BY = 7;
+    uint256 private constant W_T1 = 8;
+    uint256 private constant W_SALT = 9;
+    uint256 private constant W_COMMIT_HALF_CLAIMER = 10;
+    uint256 private constant W_ED_POINT_CLAIMER = 11;
+    uint256 private constant W_CHAIN_ID = 12;
+    uint256 private constant W_FEE_BPS = 13;
+    uint256 private constant W_FEE = 14;
+    uint256 private constant W_FEE_RECIPIENT = 15;
+    uint256 private constant W_VALID_UNTIL = 16;
+    uint256 private constant W_NONCE = 17;
+    uint256 private constant W_XMR_AMOUNT = 18;
+    uint256 private constant W_SIG_R = 19;
+    uint256 private constant W_SIG_S = 20;
+    uint256 private constant W_SIG_V = 21;
+    uint256 private constant W_COMMIT_HALF_LOCKER = 22;
+    uint256 private constant W_ED_POINT_LOCKER = 23;
+    uint256 private constant W_ED_VIEW_POINT_LOCKER = 24;
 
-    /// @notice The exact deposit amount: a discrepancy after the half is revealed is irreversible.
-    uint256 public immutable amount;
-    /// @notice Until this moment the `locker` may mark `ready` OR refund the ETH while there is no mark.
-    /// @dev From `readyBy` the claim is open to any claimer and WITHOUT a mark - all the way to `t1`.
-    uint64 public immutable readyBy;
-    /// @notice From this moment the claim is closed and the refund is open to anyone.
-    uint64 public immutable t1;
-
-    /// @notice The maker registry address FROM THE ORDER CONDITIONS (not a contract setting). It is part of termsHash.
-    address public immutable registry;
-    /// @notice The provider address declared in the quote. Checked against the registry when the order is born.
-    address public immutable provider;
-    /// @notice The address of the key that signed the quote (for a solo maker it equals the provider).
-    address public immutable quoteKey;
-    /// @notice The quote's validity IN SECONDS - the same scale as the order deadlines (readyBy, t1), the windows
-    /// and block.timestamp. One unit for the whole contract: a conversion between scales here would be the only
-    /// place where a factor-of-a-thousand error goes unnoticed.
-    uint64 public immutable validUntil;
-    /// @notice The quote nonce: protection against presenting the same signature twice.
-    uint256 public immutable nonce;
-
-    /// @notice The fee rate in basis points (30 = 0.30%). From the SIGNED order conditions.
-    uint16 public immutable feeBps;
-    /// @notice Who receives the fee. From the signed conditions; the fee is credited to them in the cashier.
-    address payable public immutable feeRecipient;
-    /// @notice The fee in wei. Computed ONCE at creation, rounded DOWN, and part of termsHash.
-    uint256 public immutable fee;
-    /// @notice WHO PAYS THE FEE DEPENDS ON THE DIRECTION, and that is fixed at birth.
-    /// @dev true - a buy (the provider takes the ETH): the fee is paid ON TOP of the user-locker's deposit, and the
-    /// claimer receives exactly `amount`. false - a sell (the provider deposits ETH): the fee is DEDUCTED from the
-    /// payment to the user-claimer, who receives `amount - fee`. In both cases the interface user pays the fee, not the provider.
-    bool public immutable feeOnTop;
-
-    /// @notice The fee cashier: the fee is CREDITED here, and the recipient withdraws it from here themselves.
-    address public immutable cashier;
+    /// @notice Sealed at birth: `initialize` ran (or is running) on this clone and the conditions are final.
+    /// @dev It is the ONLY thing written at birth besides `funded`; the conditions themselves are never written.
+    bool private _initialized;
 
     /// @notice The money is deposited. Always true: the order is born funded.
     bool public funded;
@@ -229,56 +231,281 @@ contract NinseiEscrow {
     /// @dev One event for both rescue paths: `token == address(0)` means native ETH, otherwise a token address.
     event StrayRescued(address indexed token, address indexed to, uint256 amount);
 
-    /// @param quote the signed set of order conditions (format - OrderQuote.sol)
-    /// @param sigR the quote signature, r (32)
-    /// @param sigS the quote signature, s (32); must be low (EIP-2)
-    /// @param sigV the quote signature, v: 0/1 or 27/28
-    /// @param commitHalfLocker_ keccak256 of the locker's half
-    /// @param edPointLocker_ the ed25519 public point of the locker's half (P_a)
-    /// @param edViewPointLocker_ the ed25519 public point of the locker's VIEW half (V_a)
-    /// @dev The fee cashier comes in the QUOTE itself (field `cashier`) and is part of `termsHash`: it is part of
-    /// the signed order conditions, not a factory setting (#103).
-    ///
-    /// THE CONSTRUCTOR IS PAYABLE: creation and deposit are one transaction. Otherwise the wallet estimates the
-    /// second transaction at an address that has no code yet, and a valid transaction fails on an underestimated gas limit.
-    constructor(
-        OrderQuote.Quote memory quote,
-        bytes32 sigR,
-        bytes32 sigS,
-        uint8 sigV,
-        bytes32 commitHalfLocker_,
-        bytes32 edPointLocker_,
-        bytes32 edViewPointLocker_
-    ) payable {
-        // 1) SIGNATURE. verifyingContract is msg.sender, that is, the FACTORY creating the order: a signature made
-        //    for another factory address will not recover here. chainId is live.
+    /// @dev REFUSES ANY CONTRACT THAT IS NOT A CLONE OF THE EXPECTED SHAPE (issue #114, correction 1): most of
+    /// all, the implementation itself. Reading a condition is copying from `address(this).code`; on the
+    /// implementation that copy would land in its own runtime tail and return garbage. There is no state to
+    /// defend the implementation with (it is never initialized), so the shape of its code is the guard.
+    modifier onlyClone() {
+        if (address(this).code.length != CLONE_CODE_SIZE) revert DirectCall();
+        _;
+    }
+
+    /// @dev One condition word from THIS contract's runtime code. The clone's code is `proxy(45) || conditions`;
+    /// word `i` sits at code offset `45 + i*32`. `address(this)` is the clone even though this code is the
+    /// implementation's: we execute in the clone's context through DELEGATECALL, so `address(this).code` is the
+    /// clone's code, and its length is fixed by the factory.
+    function _word(uint256 i) private view returns (bytes32 w) {
+        uint256 offset = CLONE_PROXY_SIZE + i * 32;
+        assembly ("memory-safe") {
+            extcodecopy(address(), 0x00, offset, 0x20)
+            w := mload(0x00)
+        }
+    }
+
+    // --------------------------------------------------------------------------------------------
+    // The order conditions, read from the code. Same names and types as the former immutable getters, so
+    // every client, the node and the SDK read an order exactly as before.
+    // --------------------------------------------------------------------------------------------
+
+    function _provider() private view returns (address) {
+        return address(uint160(uint256(_word(W_PROVIDER))));
+    }
+
+    function _quoteKey() private view returns (address) {
+        return address(uint160(uint256(_word(W_QUOTE_KEY))));
+    }
+
+    function _registry() private view returns (address) {
+        return address(uint160(uint256(_word(W_REGISTRY))));
+    }
+
+    function _cashier() private view returns (address) {
+        return address(uint160(uint256(_word(W_CASHIER))));
+    }
+
+    function _locker() private view returns (address payable) {
+        return payable(address(uint160(uint256(_word(W_LOCKER)))));
+    }
+
+    function _claimer() private view returns (address payable) {
+        return payable(address(uint160(uint256(_word(W_CLAIMER)))));
+    }
+
+    function _amount() private view returns (uint256) {
+        return uint256(_word(W_AMOUNT));
+    }
+
+    function _readyBy() private view returns (uint64) {
+        return uint64(uint256(_word(W_READY_BY)));
+    }
+
+    function _t1() private view returns (uint64) {
+        return uint64(uint256(_word(W_T1)));
+    }
+
+    function _commitHalfClaimer() private view returns (bytes32) {
+        return _word(W_COMMIT_HALF_CLAIMER);
+    }
+
+    function _edPointClaimer() private view returns (bytes32) {
+        return _word(W_ED_POINT_CLAIMER);
+    }
+
+    function _feeBps() private view returns (uint16) {
+        return uint16(uint256(_word(W_FEE_BPS)));
+    }
+
+    function _fee() private view returns (uint256) {
+        return uint256(_word(W_FEE));
+    }
+
+    function _feeRecipient() private view returns (address payable) {
+        return payable(address(uint160(uint256(_word(W_FEE_RECIPIENT)))));
+    }
+
+    function _validUntil() private view returns (uint64) {
+        return uint64(uint256(_word(W_VALID_UNTIL)));
+    }
+
+    function _nonce() private view returns (uint256) {
+        return uint256(_word(W_NONCE));
+    }
+
+    function _commitHalfLocker() private view returns (bytes32) {
+        return _word(W_COMMIT_HALF_LOCKER);
+    }
+
+    function _edPointLocker() private view returns (bytes32) {
+        return _word(W_ED_POINT_LOCKER);
+    }
+
+    function _edViewPointLocker() private view returns (bytes32) {
+        return _word(W_ED_VIEW_POINT_LOCKER);
+    }
+
+    /// @notice WHO PAYS THE FEE DEPENDS ON THE DIRECTION, and that is fixed at birth.
+    /// @dev true - a buy (the provider takes the ETH): the fee is paid ON TOP of the user-locker's deposit, and
+    /// the claimer receives exactly `amount`. false - a sell (the provider deposits ETH): the fee is DEDUCTED
+    /// from the payment to the user-claimer, who receives `amount - fee`. Derived, not stored: the direction is
+    /// a function of the two addresses that are already in the code.
+    function _feeOnTop() private view returns (bool) {
+        return _claimer() == _provider();
+    }
+
+    /// @notice Who deposited the ETH. Only they set `ready`; the ETH is always refunded to them too.
+    function locker() external view onlyClone returns (address payable) {
+        return _locker();
+    }
+
+    /// @notice Who takes the ETH by presenting their half.
+    function claimer() external view onlyClone returns (address payable) {
+        return _claimer();
+    }
+
+    /// @notice The commitment to the half of whoever deposited ETH: the ADDRESS of the secp256k1 point `half.G`.
+    function commitHalfLocker() external view onlyClone returns (bytes32) {
+        return _commitHalfLocker();
+    }
+
+    /// @notice The commitment to the half of whoever takes the ETH: the same of the point `half.G`.
+    function commitHalfClaimer() external view onlyClone returns (bytes32) {
+        return _commitHalfClaimer();
+    }
+
+    /// @notice The ed25519 public point of the half of whoever deposited ETH (P_a).
+    function edPointLocker() external view onlyClone returns (bytes32) {
+        return _edPointLocker();
+    }
+
+    /// @notice The ed25519 public point of the claimer's half (P_b).
+    function edPointClaimer() external view onlyClone returns (bytes32) {
+        return _edPointClaimer();
+    }
+
+    /// @notice The ed25519 public point of the locker's VIEW half (V_a).
+    function edViewPointLocker() external view onlyClone returns (bytes32) {
+        return _edViewPointLocker();
+    }
+
+    /// @notice The exact deposit amount.
+    function amount() external view onlyClone returns (uint256) {
+        return _amount();
+    }
+
+    /// @notice Until this moment the `locker` may mark `ready` OR refund the ETH while there is no mark.
+    function readyBy() external view onlyClone returns (uint64) {
+        return _readyBy();
+    }
+
+    /// @notice From this moment the claim is closed and the refund is open to anyone.
+    function t1() external view onlyClone returns (uint64) {
+        return _t1();
+    }
+
+    /// @notice The maker registry address FROM THE ORDER CONDITIONS (not a contract setting). Part of termsHash.
+    function registry() external view onlyClone returns (address) {
+        return _registry();
+    }
+
+    /// @notice The provider address declared in the quote. Checked against the registry when the order is born.
+    function provider() external view onlyClone returns (address) {
+        return _provider();
+    }
+
+    /// @notice The address of the key that signed the quote (for a solo maker it equals the provider).
+    function quoteKey() external view onlyClone returns (address) {
+        return _quoteKey();
+    }
+
+    /// @notice The quote's validity IN SECONDS - the same scale as the order deadlines and block.timestamp.
+    function validUntil() external view onlyClone returns (uint64) {
+        return _validUntil();
+    }
+
+    /// @notice The quote nonce: protection against presenting the same signature twice.
+    function nonce() external view onlyClone returns (uint256) {
+        return _nonce();
+    }
+
+    /// @notice The fee rate in basis points (30 = 0.30%). From the SIGNED order conditions.
+    function feeBps() external view onlyClone returns (uint16) {
+        return _feeBps();
+    }
+
+    /// @notice Who receives the fee. From the signed conditions; the fee is credited to them in the cashier.
+    function feeRecipient() external view onlyClone returns (address payable) {
+        return _feeRecipient();
+    }
+
+    /// @notice The fee in wei. Computed ONCE at creation, rounded DOWN, and part of termsHash.
+    function fee() external view onlyClone returns (uint256) {
+        return _fee();
+    }
+
+    /// @notice WHO PAYS THE FEE DEPENDS ON THE DIRECTION, and that is fixed at birth.
+    function feeOnTop() external view onlyClone returns (bool) {
+        return _feeOnTop();
+    }
+
+    /// @notice The fee cashier: the fee is CREDITED here, and the recipient withdraws it from here themselves.
+    function cashier() external view onlyClone returns (address) {
+        return _cashier();
+    }
+
+    /// @dev The quote as it was signed, reassembled from the code. Needed by `initialize` to run the EIP-712
+    /// recovery exactly as the full escrow's constructor did.
+    function _quote() private view returns (OrderQuote.Quote memory q) {
+        q.provider = _provider();
+        q.quoteKey = _quoteKey();
+        q.registry = _registry();
+        q.cashier = _cashier();
+        q.locker = _locker();
+        q.claimer = _claimer();
+        q.amount = _amount();
+        q.readyBy = _readyBy();
+        q.t1 = _t1();
+        q.salt = _word(W_SALT);
+        q.commitHalfClaimer = _commitHalfClaimer();
+        q.edPointClaimer = _edPointClaimer();
+        q.chainId = uint256(_word(W_CHAIN_ID));
+        q.feeBps = uint256(_word(W_FEE_BPS));
+        q.fee = _fee();
+        q.feeRecipient = address(uint160(uint256(_word(W_FEE_RECIPIENT))));
+        q.validUntil = _validUntil();
+        q.nonce = _nonce();
+        q.xmrAmount = uint256(_word(W_XMR_AMOUNT));
+    }
+
+    /// @notice THE BIRTH OF AN ORDER. Called exactly once, by the factory, in the SAME transaction that created
+    /// the clone (issue #114). It plays the role the constructor used to play for a full contract: it verifies
+    /// the signed quote against the registry, checks the conditions and the fee, takes the deposit and emits
+    /// `OrderTerms`. The conditions are NOT arguments and are NOT stored: they are already in the clone's code,
+    /// written there by the factory, and `msg.sender` is the factory - which is also the EIP-712 domain's
+    /// verifying contract, exactly as before.
+    /// @dev The deposit happens here and only here; there is no separate deposit function. Exactly what follows
+    /// from the direction is deposited: a buy - `amount + fee`; a sell - `amount`.
+    function initialize() external payable onlyClone {
+        if (_initialized) revert AlreadyInitialized();
+        _initialized = true;
+
+        OrderQuote.Quote memory quote = _quote();
+        bytes32 sigR = _word(W_SIG_R);
+        bytes32 sigS = _word(W_SIG_S);
+        uint8 sigV = uint8(uint256(_word(W_SIG_V)));
+        bytes32 commitHalfLocker_ = _commitHalfLocker();
+        bytes32 edPointLocker_ = _edPointLocker();
+        bytes32 edViewPointLocker_ = _edViewPointLocker();
+
+        // 1) SIGNATURE. verifyingContract is msg.sender, that is, the FACTORY that called `initialize`: a
+        //    signature made for another factory address will not recover here. chainId is live.
         address signer = OrderQuote.recover(quote, msg.sender, block.chainid, sigR, sigS, sigV);
         if (signer == address(0) || signer != quote.quoteKey) revert BadSignature();
-        // 2) THE ORIGIN OF THE KEY - BY THE REGISTRY FROM THE CONDITIONS. Without this check the signature vouches for
-        //    itself: any key would call itself a provider. The registry answers only "whose key this is".
+        // 2) THE ORIGIN OF THE KEY - BY THE REGISTRY FROM THE CONDITIONS. Without this check the signature vouches
+        //    for itself: any key would call itself a provider. The registry answers only "whose key this is".
         if (quote.registry == address(0)) revert BadRegistry();
         (bool okReg, bytes memory regReply) =
             quote.registry.staticcall(abi.encodeWithSelector(IMakerRegistry.providerOf.selector, quote.quoteKey));
         if (!okReg || regReply.length != 32) revert BadRegistry();
         if (abi.decode(regReply, (address)) != quote.provider) revert WrongProvider();
-        // 3) THE QUOTE'S VALIDITY - IN SECONDS, like block.timestamp. No scale conversions: a single time unit (seconds)
-        //    removes the place where a factor-of-a-thousand error lived silently.
+        // 3) THE QUOTE'S VALIDITY - IN SECONDS, like block.timestamp. No scale conversions.
         if (uint256(quote.validUntil) < block.timestamp || quote.validUntil == 0) revert QuoteExpired();
-        // 4) NETWORK. Bound in the domain and in the body; a mismatch is rejected with a named reason, not a generic
-        //    "the signature did not match".
+        // 4) NETWORK. Bound in the domain and in the body; a mismatch is rejected with a named reason.
         if (quote.chainId != block.chainid) revert BadChain();
-        // 4b) THE FEE CASHIER - FROM THE SIGNED ORDER CONDITIONS, not a factory setting (#103). An empty address would
-        //     mean there is nowhere to credit the fee: a refusal, not "we will credit it into the void".
+        // 4b) THE FEE CASHIER - FROM THE SIGNED ORDER CONDITIONS (#103). An empty address would mean there is
+        //     nowhere to credit the fee: a refusal, not "we will credit it into the void".
         if (quote.cashier == address(0)) revert BadCashier();
-        // 4c) THE CASHIER MUST BE AN INSTANCE OF THE CANONICAL NinseiFeeVault (#122). The cashier address is named by a
-        //     side (the buyer in a buy, the node in a sell), and the single "not zero" check was not enough: a foreign
-        //     contract with a `depositFor` that REVERTS broke `claim`. And a failed `claim` still lands in a block -
-        //     together with the claimer's half in the calldata; the other side assembled the key and took the XMR, while
-        //     the ETH after `t1` was refunded to the depositor via `refund`. A foreign code's refusal must not obstruct
-        //     the claim and the reveal - so a cashier whose CODE is not the canonical one is rejected HERE, at order
-        //     birth, before any money and before the quote signature. NinseiFeeVault has no constructor and no immutable
-        //     fields, so its code hash is the same for all instances, and `depositFor` reverts only on the zero recipient
-        //     (with `fee > 0` that is already forbidden by the `BadFee` check).
+        // 4c) THE CASHIER MUST BE AN INSTANCE OF THE CANONICAL NinseiFeeVault (#122): a foreign code's refusal
+        //     must not obstruct the claim and the reveal.
         if (quote.cashier.codehash != keccak256(type(NinseiFeeVault).runtimeCode)) revert BadCashier();
         // 5) ORDER CONDITIONS. An order without a commitment or a point is a broken deal. The deadlines must agree:
         //    readyBy strictly before t1, otherwise a window would return where a claim and a refund are valid at once.
@@ -287,44 +514,18 @@ contract NinseiEscrow {
         }
         if (quote.commitHalfClaimer == bytes32(0) || quote.edPointClaimer == bytes32(0)) revert BadTerms();
         if (commitHalfLocker_ == bytes32(0) || edPointLocker_ == bytes32(0)) revert BadTerms();
-        // THE VIEW POINT IS ALSO MANDATORY: without it the Monero address cannot be assembled from the order.
         if (edViewPointLocker_ == bytes32(0)) revert BadTerms();
         if (quote.amount == 0) revert BadTerms();
         if (quote.readyBy == 0 || quote.t1 <= quote.readyBy) revert BadTerms();
-        // 6) THE FEE - FROM THE SIGNED CONDITIONS, WITH ONE FORMULA. The rate is not above the cap; the value in wei
-        //    must match the formula amount * bps / 10000 (rounded down); an empty recipient with a non-zero rate is a
-        //    broken order (the fee would burn).
+        // 6) THE FEE - FROM THE SIGNED CONDITIONS, WITH ONE FORMULA.
         if (quote.feeBps > MAX_FEE_BPS) revert FeeTooHigh(quote.feeBps);
         if (quote.fee != quote.amount * quote.feeBps / 10000) revert BadFee();
         if (quote.feeBps != 0 && quote.feeRecipient == address(0)) revert BadFee();
-        // 7) WHO PAYS. The fee is always paid by the INTERFACE USER - the side that is NOT the provider. The provider is
-        //    known from the quote; the order side that equals them is the provider. The provider takes the ETH - a buy
-        //    (fee on top of the deposit); the provider deposits the ETH - a sell (the fee is deducted from the payout).
-        //    The provider is named on neither side - there is nothing to tell, a refusal.
+        // 7) WHO PAYS. The provider takes the ETH - a buy (fee on top); the provider deposits the ETH - a sell
+        //    (the fee is deduced from the payout). The provider on neither side - a refusal.
         bool providerTakesEth = (quote.claimer == quote.provider);
         bool providerGivesEth = (quote.locker == quote.provider);
         if (providerTakesEth == providerGivesEth) revert CannotTellWhoPays();
-
-        locker = payable(quote.locker);
-        claimer = payable(quote.claimer);
-        commitHalfLocker = commitHalfLocker_;
-        commitHalfClaimer = quote.commitHalfClaimer;
-        edPointLocker = edPointLocker_;
-        edPointClaimer = quote.edPointClaimer;
-        edViewPointLocker = edViewPointLocker_;
-        amount = quote.amount;
-        readyBy = quote.readyBy;
-        t1 = quote.t1;
-        registry = quote.registry;
-        provider = quote.provider;
-        quoteKey = quote.quoteKey;
-        validUntil = quote.validUntil;
-        nonce = quote.nonce;
-        feeBps = uint16(quote.feeBps);
-        fee = quote.fee;
-        feeRecipient = payable(quote.feeRecipient);
-        feeOnTop = providerTakesEth;
-        cashier = quote.cashier;
 
         emit OrderTerms(
             address(this),
@@ -346,37 +547,30 @@ contract NinseiEscrow {
             quote.feeRecipient
         );
 
-        // THE DEPOSIT HAPPENS HERE AND ONLY HERE. There is no separate deposit function: the two-step path
-        // ("create empty, deposit with a second call") was the single source of locked money.
-        // EXACTLY WHAT FOLLOWS FROM THE DIRECTION IS DEPOSITED: a buy - `amount + fee` (the fee on top, paid by the
-        // user), a sell - `amount` (the fee is withheld from the payout on `claim`).
-        uint256 required = feeOnTop ? quote.amount + quote.fee : quote.amount;
+        // THE DEPOSIT HAPPENS HERE AND ONLY HERE, like in the former constructor: creation and deposit are one
+        // transaction, so a wallet never estimates gas against a code-less address.
+        uint256 required = providerTakesEth ? quote.amount + quote.fee : quote.amount;
         if (msg.value != required) revert WrongAmount(required, msg.value);
         funded = true;
         emit Ready(address(0)); // deposit marker: `ready` is NOT set here, these are different things
     }
 
     /// @notice Mark readiness: "I see the XMR". Only the depositor, and only before `readyBy`.
-    /// @dev This is a FLAG, not a money path: it pays nothing and credits no one. A false mark harms the one who
-    /// set it: the claimer will take the ETH, the half will become public - and they will collect the Monero.
-    function markReady() external {
-        if (msg.sender != locker) revert NotLocker();
+    /// @dev This is a FLAG, not a money path: it pays nothing and credits no one.
+    function markReady() external onlyClone {
+        if (msg.sender != _locker()) revert NotLocker();
         if (!funded) revert NotFunded();
         if (claimed || refunded) revert AlreadyClosed();
-        if (block.timestamp >= readyBy) revert ReadyWindowClosed();
+        if (block.timestamp >= _readyBy()) revert ReadyWindowClosed();
         if (ready) revert AlreadyClosed();
         ready = true;
         emit Ready(msg.sender);
     }
 
-    /// @notice The revealed half answers the commitment-POINT: `half·G` on secp256k1 gives the address in the commit.
-    /// @dev VITALIK'S TRICK ("you can kinda abuse ecrecover to do ecmul in secp256k1 today"):
-    /// `ecrecover(0, 27, gx, half·gx mod n)` returns the address of the public key `half·G`, that is, a point times
-    /// a scalar WITHOUT curve arithmetic. So the chain checks not "the hash matched" but "the half is THE VERY ONE":
-    /// previously `keccak256(half)` accepted any number with a matching hash, and the ETH depositor could commit to
-    /// `keccak256(garbage)`, refund the ETH with that garbage, and lock the counterparty's XMR (#123). The commitment
-    /// ties the half to a secp256k1 point, and the point is tied to the ed25519 point and the Monero address by DLEQ -
-    /// a proof the risk-carrying side checks BEFORE paying. Analysis: .hermes/docs/55-redeploy-pending.md.
+    /// @notice The revealed half answers the commitment-POINT: `half.G` on secp256k1 gives the address in the commit.
+    /// @dev VITALIK'S TRICK: `ecrecover(0, 27, gx, half.gx mod n)` returns the address of the public key `half.G`,
+    /// that is, a point times a scalar WITHOUT curve arithmetic. So the chain checks not "the hash matched" but
+    /// "the half is THE VERY ONE" (#123).
     function halfMatchesCommit(bytes32 half, bytes32 commit) private pure returns (bool) {
         address q = ecrecover(0, 27, bytes32(SECP_GX), bytes32(mulmod(uint256(half), SECP_GX, SECP_N)));
         return uint160(uint256(commit)) == uint160(q);
@@ -384,89 +578,62 @@ contract NinseiEscrow {
 
     /// @notice Take the ETH by presenting YOUR half. Before `readyBy` - only with `ready`, after - even without it,
     /// but always before `t1`.
-    /// @dev A CLAIM WITHOUT `ready` IS THE RESOLUTION OF issue #88. Only the depositor may set the `ready` mark, and
-    /// only before `readyBy`; if they did not and did not refund their ETH, the second side takes the ETH with their
-    /// half without waiting for `t1`. So a silent depositor no longer locks the counterparty's XMR.
-    /// @dev The half is stored in state BEFORE the transfer: it is the public proof tying the EVM leg to the Monero leg.
-    function claim(bytes32 halfClaimer) external {
+    function claim(bytes32 halfClaimer) external onlyClone {
         if (claimed || refunded) revert AlreadyClosed();
-        // `ready || now >= readyBy`: BEFORE readyBy the mark is mandatory, AFTER - it is not. Before t1 - always.
-        if (!ready && block.timestamp < readyBy) revert NotReady();
-        if (block.timestamp >= t1) revert ClaimWindowClosed();
-        if (!halfMatchesCommit(halfClaimer, commitHalfClaimer)) revert BadHalf();
+        if (!ready && block.timestamp < _readyBy()) revert NotReady();
+        if (block.timestamp >= _t1()) revert ClaimWindowClosed();
+        if (!halfMatchesCommit(halfClaimer, _commitHalfClaimer())) revert BadHalf();
 
         claimed = true;
         revealedHalf = halfClaimer;
         revealedByClaimer = true;
         emit HalfRevealed(halfClaimer, true);
 
-        // THE PAYOUT DEPENDS ON THE DIRECTION, which was fixed at birth.
-        //   buy (feeOnTop):  the escrow holds `amount + fee`, the claimer receives `amount`.
-        //   sell (!feeOnTop): the escrow holds `amount`, the claimer receives `amount - fee`.
-        // IN BOTH CASES the fee goes to the recipient, and what the claimer paid is exactly what was signed.
-        uint256 payout = feeOnTop ? amount : amount - fee;
-        (bool okClaimer,) = claimer.call{value: payout}("");
+        // buy (feeOnTop):  the escrow holds `amount + fee`, the claimer receives `amount`.
+        // sell (!feeOnTop): the escrow holds `amount`, the claimer receives `amount - fee`.
+        uint256 payout = _feeOnTop() ? _amount() : _amount() - _fee();
+        (bool okClaimer,) = _claimer().call{value: payout}("");
         if (!okClaimer) revert TransferFailed();
 
-        // THE FEE IS NOT SENT BUT CREDITED TO THE CASHIER: otherwise a recipient that does not accept ETH would break
-        // the claim entirely. The cashier always accepts ETH, and the recipient withdraws their own (`withdraw`).
-        uint256 feeOut = fee;
+        // THE FEE IS NOT SENT BUT CREDITED TO THE CASHIER: otherwise a recipient that does not accept ETH would
+        // break the claim entirely.
+        uint256 feeOut = _fee();
         if (feeOut != 0) {
-            IFeeVault(cashier).depositFor{value: feeOut}(feeRecipient);
+            IFeeVault(_cashier()).depositFor{value: feeOut}(_feeRecipient());
         }
     }
 
     /// @notice Refund the ETH BEFORE `readyBy` WHILE THERE IS NO MARK, OR AFTER `t1`. By presenting your half; anyone
     /// may send the call.
-    /// @dev TWO WINDOWS, AND NEITHER OVERLAPS `claim`. (1) BEFORE `readyBy` without a mark: a depositor who does not
-    /// see the XMR must exit the deal themselves - and the refund publishes their half, from which the other side
-    /// takes their XMR. (2) AFTER `t1`: if the claim did not happen, anyone may refund - otherwise the depositor
-    /// could be frozen forever, and the watchtower takes on that role.
-    /// @dev Anyone - because otherwise the depositor could be frozen. The recipient is always `locker`: no other
-    /// recipient is hard-wired in the contract, so the caller cannot redirect anything to themselves.
-    function refund(bytes32 halfLocker) external {
+    function refund(bytes32 halfLocker) external onlyClone {
         if (claimed || refunded) revert AlreadyClosed();
-        if (block.timestamp < t1 && (block.timestamp >= readyBy || ready)) revert TooEarly();
-        if (!halfMatchesCommit(halfLocker, commitHalfLocker)) revert BadHalf();
+        if (block.timestamp < _t1() && (block.timestamp >= _readyBy() || ready)) revert TooEarly();
+        if (!halfMatchesCommit(halfLocker, _commitHalfLocker())) revert BadHalf();
 
         refunded = true;
         revealedHalf = halfLocker;
         revealedByClaimer = false;
         emit HalfRevealed(halfLocker, false);
 
-        // THE WHOLE BALANCE IS RETURNED - that is, everything deposited. The fee is NOT withheld on a refund:
-        // a failed deal must cost the depositor nothing.
-        (bool ok,) = locker.call{value: address(this).balance}("");
+        // THE WHOLE BALANCE IS RETURNED - everything deposited. The fee is NOT withheld on a refund.
+        (bool ok,) = _locker().call{value: address(this).balance}("");
         if (!ok) revert TransferFailed();
     }
 
     /// @notice Take ETH that arrived at the escrow BEYOND the usual paths. Only after closing, and always to `locker`.
-    /// @dev Anyone may call - otherwise the one who is owed could be frozen simply by not calling the function.
-    /// The recipient here is NOT a parameter, it is hard-wired - `locker`. While the order is open, money is moved by
-    /// exactly two paths - `claim` and `refund`; they cannot be bypassed, or the depositor would rob the claimer.
-    function rescueStrayEth() external {
+    function rescueStrayEth() external onlyClone {
         if (!claimed && !refunded) revert NotClosed();
         uint256 balance = address(this).balance;
         if (balance == 0) revert NothingToRescue();
-        // EVENT FIRST, TRANSFER SECOND: the recipient learns the amount even on reentry. Reentry is harmless: the order
-        // state does not change, the recipient is hard-wired, and `call` transfers EXACTLY the balance read.
-        emit StrayRescued(address(0), locker, balance);
-        (bool ok,) = locker.call{value: balance}("");
+        emit StrayRescued(address(0), _locker(), balance);
+        (bool ok,) = _locker().call{value: balance}("");
         if (!ok) revert TransferFailed();
     }
 
     /// @notice Take TOKENS that arrived at the escrow BEYOND the usual paths. The same rules as for the ETH path.
-    /// @dev The contract neither accepts nor moves tokens. POLICY: tokens sent by a THIRD PARTY go to the ETH
-    /// DEPOSITOR, not to the sender: ERC-20 does not report who transferred the funds, so "return to whoever sent"
-    /// is technically impossible. In exchange the recipient is not a parameter, and the caller cannot redirect someone else's.
-    /// @dev THE CALLS ARE LOW-LEVEL: the contract has zero external dependencies, so the selectors are computed
-    /// explicitly (`balanceOf(address)` = 0x70a08231, `transfer(address,uint256)` = 0xa9059cbb). Both answers are
-    /// checked: the balance must be EXACTLY one word, and the transfer must be not only successful but NOT FALSE.
-    /// An empty answer is not a refusal: that is how tokens that do not return `bool` behave.
-    function rescueToken(address token) external {
+    /// @dev THE CALLS ARE LOW-LEVEL: `balanceOf(address)` = 0x70a08231, `transfer(address,uint256)` = 0xa9059cbb.
+    function rescueToken(address token) external onlyClone {
         if (!claimed && !refunded) revert NotClosed();
-        // AN ADDRESS WITHOUT CODE IS NOT A TOKEN: a call to a codeless address succeeds and simply returns nothing, while
-        // a precompiled contract (for example SHA-256, 0x02) answers with data without having any code at all.
         if (token == address(0) || token.code.length == 0) revert BadToken();
 
         (bool okBalance, bytes memory balanceReply) =
@@ -477,11 +644,11 @@ contract NinseiEscrow {
         uint256 balance = abi.decode(balanceReply, (uint256));
         if (balance == 0) revert NothingToRescue();
 
-        emit StrayRescued(token, locker, balance);
+        emit StrayRescued(token, _locker(), balance);
 
         (bool okTransfer, bytes memory transferReply) =
             token.call(
-                abi.encodeWithSelector(bytes4(0xa9059cbb), locker, balance) // transfer(address,uint256)
+                abi.encodeWithSelector(bytes4(0xa9059cbb), _locker(), balance) // transfer(address,uint256)
             );
         if (!okTransfer) revert TransferFailed();
         if (transferReply.length != 0 && (transferReply.length < 32 || !abi.decode(transferReply, (bool)))) {
@@ -490,49 +657,42 @@ contract NinseiEscrow {
     }
 
     /// @notice The order conditions as a single hash: both sides compare them without retelling each other the fields.
-    /// @dev Includes the commitments AND ALL the order points, including the locker's VIEW point: the order is as in OrderTerms.
-    /// @dev THE REGISTRY ADDRESS, THE FEE CASHIER, THE RATE AND THE FEE RECIPIENT ARE PART OF THE DIGEST. The registry -
-    /// because it names WHOSE the signing key is considered to be (decision 13); the cashier - so that the interface fee
-    /// is not smeared across makers' cashiers and cannot be swapped after signing (#103); the rate and the recipient -
-    /// because the fee is signed and must not be slipped in after signing. The `fee` value is stored as a number, so
-    /// rounding cannot be recomputed differently by one of the sides.
-    function termsHash() external view returns (bytes32) {
+    function termsHash() external view onlyClone returns (bytes32) {
         return keccak256(
             abi.encode(
-                locker,
-                claimer,
-                commitHalfLocker,
-                commitHalfClaimer,
-                edPointLocker,
-                edPointClaimer,
-                edViewPointLocker,
-                amount,
-                readyBy,
-                t1,
+                _locker(),
+                _claimer(),
+                _commitHalfLocker(),
+                _commitHalfClaimer(),
+                _edPointLocker(),
+                _edPointClaimer(),
+                _edViewPointLocker(),
+                _amount(),
+                _readyBy(),
+                _t1(),
                 address(this),
                 block.chainid,
-                registry,
-                cashier,
-                feeBps,
-                fee,
-                feeRecipient
+                _registry(),
+                _cashier(),
+                _feeBps(),
+                _fee(),
+                _feeRecipient()
             )
         );
     }
 
-    /// @notice The fee rate under the node's former name: the same as `feeBps()`. Kept so that a node reading an
-    /// order's fee by the old name does not diverge from the contract.
-    function providerFeeBps() external view returns (uint16) {
-        return feeBps;
+    /// @notice The fee rate under the node's former name: the same as `feeBps()`.
+    function providerFeeBps() external view onlyClone returns (uint16) {
+        return _feeBps();
     }
 
     /// @notice The fee recipient under the node's former name: the same as `feeRecipient()`.
-    function providerFeeRecipient() external view returns (address payable) {
-        return feeRecipient;
+    function providerFeeRecipient() external view onlyClone returns (address payable) {
+        return _feeRecipient();
     }
 
     /// @notice The state in one call (for the frontend and the watchtower): funded, claimed, refunded, balance.
-    function status() external view returns (bool isFunded, bool isClaimed, bool isRefunded, uint256 balance) {
+    function status() external view onlyClone returns (bool isFunded, bool isClaimed, bool isRefunded, uint256 balance) {
         return (funded, claimed, refunded, address(this).balance);
     }
 }
