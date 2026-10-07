@@ -137,6 +137,8 @@ contract NinseiEscrowTest {
     uint16 private constant FEE_BPS = 30; // 0.30%
 
     uint256 private constant AMOUNT = 1 ether;
+    /// @dev The XMR side of the deal, in atomic units (#110 step 3): the amount the level walk would have returned.
+    uint256 private constant XMR_AMOUNT = 500_000_000_000; // 0.5 XMR
     /// @dev Surplus that arrived at the escrow BEYOND the usual paths: the rescue functions are checked against it.
     uint256 private constant EXTRA = 0.1 ether;
     /// @dev The amount of tokens on the escrow in the token checks (18 decimals, like a regular ERC-20).
@@ -228,6 +230,10 @@ contract NinseiEscrowTest {
         q.feeRecipient = recipient_;
         q.validUntil = validUntil_;
         q.nonce = nonce_;
+        // THE XMR SIDE OF THE DEAL (#110 step 3): IN ATOMIC UNITS, bound into the SAME signed set as the asset amount.
+        // In the tests the exact value is irrelevant - what matters is that it is inside the digest (see
+        // testXmrAmountIsBoundIntoTheDigest).
+        q.xmrAmount = XMR_AMOUNT;
     }
 
     /// @dev A BUY: the provider takes the ETH (they are `claimer`), the user deposits (they are `locker`).
@@ -322,20 +328,46 @@ contract NinseiEscrowTest {
             fee: 3000000000000,
             feeRecipient: 0xCcCCccccCCCCcCCCCCCcCcCccCcCCCcCcccccccC,
             validUntil: 1758000000,
-            nonce: 123456789
+            nonce: 123456789,
+            xmrAmount: 500000000000
         });
         address vectorFactory = 0x1111111111111111111111111111111111111111;
-        bytes32 want = 0xd76716dd3349e7363a5dc13c93a8fa2b3428baefbb7f16e23d05924dc4b94f0d;
+        // RECOMPUTED WHEN xmrAmount JOINED THE SIGNED SET (#110 step 3, quote format v8): the field set changed, so the
+        // digest changed - the vector was recomputed with viem rather than "supposed to stay the same".
+        bytes32 want = 0x5481722c74da97c104631499c6b0f6980a8ea5be25e0977f05919edd9f6a911c;
         bytes32 got = OrderQuote.digest(q, vectorFactory, 421614);
         require(got == want, "the contract digest must match the viem-computed vector");
 
         // A signature from ANOTHER library (viem) must recover to the wallet address.
-        bytes32 r = 0xf73da3cf4984aca06f976611baeb82606b8f822cbc6e1853dd9adf5857969d37;
-        bytes32 s = 0x2d2cf7eab9620ac5f27bf6e162277bd47aedd24ee917cfb064ba7b7f221023d5;
-        uint8 v = 28;
+        bytes32 r = 0x0e690125315e6cd84d72f38679b01af01f2641e9e49abd204799b33f4116763a;
+        bytes32 s = 0x69d7cc30cd7a5819b943e0442a2fc0e8da5b85927dc6ad9079d06edb8119e45d;
+        uint8 v = 27;
         require(
             OrderQuote.recover(q, vectorFactory, 421614, r, s, v) == 0x70997970C51812dc3A010C7d01b50e0d17dc79C8,
             "the vector signature must recover to the wallet address"
+        );
+    }
+
+    /// @dev THE XMR AMOUNT IS PART OF THE SIGNED SET (#110 step 3). One atomic unit apart must give a different digest,
+    /// and a signature made over one `xmrAmount` must NOT recover to the provider for another. If the field were dropped
+    /// from ORDER_QUOTE_TYPEHASH / structHash while kept in the struct, the two digests would coincide again and this
+    /// require would fail - that is the breaking run for "xmrAmount actually joined the signature".
+    function testXmrAmountIsBoundIntoTheDigest() public {
+        OrderQuote.Quote memory q = buyQuote(AMOUNT, 0, FEE_TO);
+        OrderQuote.Quote memory other = buyQuote(AMOUNT, 0, FEE_TO);
+        other.xmrAmount = q.xmrAmount + 1; // one atomic unit apart
+        bytes32 d1 = OrderQuote.digest(q, address(this), block.chainid);
+        bytes32 d2 = OrderQuote.digest(other, address(this), block.chainid);
+        require(d1 != d2, "xmrAmount is inside the signed set: a change must change the digest");
+
+        (bytes32 r, bytes32 s, uint8 v) = sign(q);
+        require(
+            OrderQuote.recover(q, address(this), block.chainid, r, s, v) == providerAddr(),
+            "the quote must recover to the provider"
+        );
+        require(
+            OrderQuote.recover(other, address(this), block.chainid, r, s, v) != providerAddr(),
+            "a signature over one xmrAmount must not verify for another"
         );
     }
 
