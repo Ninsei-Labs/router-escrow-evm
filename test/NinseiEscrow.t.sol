@@ -20,6 +20,8 @@ interface Vm {
     function sign(uint256 privateKey, bytes32 digest) external pure returns (uint8 v, bytes32 r, bytes32 s);
     /// @dev The key's address. Needed so the address is not printed next to the key and the two cannot drift apart.
     function addr(uint256 privateKey) external pure returns (address);
+    /// @dev Needed to point a factory at a foreign/codeless implementation to prove correction 2.
+    function store(address target, bytes32 slot, bytes32 value) external;
 }
 
 /// @dev A REGISTRY STAND-IN: answers `providerOf(key)` and nothing else. The escrow does not "know" registries,
@@ -168,6 +170,11 @@ contract NinseiEscrowTest {
 
     address private registry;
     NinseiFeeVault private vault;
+    /// @dev ONE COMMON FACTORY (issue #114): every order in these tests is a CLONE of its single implementation.
+    NinseiEscrowFactory private factory;
+    /// @dev Every order is a CREATE2 clone keyed by `quote.salt`, so two orders in one test must not share a salt.
+    /// The builder stamps a fresh salt per quote; tests that predict an address set the salt themselves.
+    uint256 private saltSeq;
 
     /// @dev The commitment-point for the KNOWN test halves. A separate function so that 40 existing call sites are
     /// not rewritten: their meaning ("the commitment corresponds to the derived half") is preserved, while the
@@ -196,6 +203,8 @@ contract NinseiEscrowTest {
         registry = address(new TestRegistry());
         TestRegistry(registry).setProviderOf(providerAddr(), providerAddr());
         vault = new NinseiFeeVault();
+        // THE ONE SHARED FACTORY: it deploys the single implementation and mints one EIP-1167 clone per order.
+        factory = new NinseiEscrowFactory();
     }
 
     // --- assembling the signed quote -------------------------------------------------------
@@ -210,7 +219,7 @@ contract NinseiEscrowTest {
         address recipient_,
         uint64 validUntil_,
         uint256 nonce_
-    ) private view returns (OrderQuote.Quote memory q) {
+    ) private returns (OrderQuote.Quote memory q) {
         q.provider = provider_;
         q.quoteKey = quoteKey_;
         q.registry = registry;
@@ -221,7 +230,7 @@ contract NinseiEscrowTest {
         q.amount = amt;
         q.readyBy = READY_BY;
         q.t1 = T1;
-        q.salt = keccak256(abi.encodePacked("salt", nonce_));
+        q.salt = keccak256(abi.encodePacked("salt", nonce_, saltSeq++));
         q.commitHalfClaimer = commitOf(HALF_CLAIMER);
         q.edPointClaimer = PT_CLAIMER;
         q.chainId = block.chainid;
@@ -237,12 +246,12 @@ contract NinseiEscrowTest {
     }
 
     /// @dev A BUY: the provider takes the ETH (they are `claimer`), the user deposits (they are `locker`).
-    function buyQuote(uint256 amt, uint256 bps, address recipient_) private view returns (OrderQuote.Quote memory) {
+    function buyQuote(uint256 amt, uint256 bps, address recipient_) private returns (OrderQuote.Quote memory) {
         return mkQuote(providerAddr(), providerAddr(), LOCKER, providerAddr(), amt, bps, recipient_, VALID_UNTIL, 1);
     }
 
     /// @dev A SELL: the provider deposits the ETH (they are `locker`), the user takes it (they are `claimer`).
-    function sellQuote(uint256 amt, uint256 bps, address recipient_) private view returns (OrderQuote.Quote memory) {
+    function sellQuote(uint256 amt, uint256 bps, address recipient_) private returns (OrderQuote.Quote memory) {
         return mkQuote(providerAddr(), providerAddr(), providerAddr(), USER, amt, bps, recipient_, VALID_UNTIL, 2);
     }
 
@@ -257,27 +266,61 @@ contract NinseiEscrowTest {
     /// @dev A signature UNDER THE DOMAIN OF A SPECIFIC CONTRACT: on the escrow factory, verifyingContract = msg.sender,
     /// that is, the FACTORY's own address rather than the test's address. Therefore orders created by the factory are
     /// signed with its address.
+    /// @dev A signature by ANY key under the domain of ANY verifying contract (the factory's address on the
+    /// live path, the test's own address only where the contract is built without the factory - never now).
+    function signWithFor(OrderQuote.Quote memory q, uint256 pk, address verifyingContract)
+        private
+        returns (bytes32 r, bytes32 s, uint8 v)
+    {
+        (v, r, s) = vm.sign(pk, OrderQuote.digest(q, verifyingContract, block.chainid));
+    }
+
     function signFor(OrderQuote.Quote memory q, address verifyingContract)
         private
         returns (bytes32 r, bytes32 s, uint8 v)
     {
-        (v, r, s) = vm.sign(PROVIDER_PK, OrderQuote.digest(q, verifyingContract, block.chainid));
+        return signWithFor(q, PROVIDER_PK, verifyingContract);
     }
 
-    function createWith(OrderQuote.Quote memory q, bytes32 cHL, uint256 value) private returns (NinseiEscrow) {
-        (bytes32 r, bytes32 s, uint8 v) = sign(q);
-        return new NinseiEscrow{value: value}(q, r, s, v, cHL, PT_LOCKER, PT_VIEW_LOCKER);
+    /// @dev ISSUE #114: AN ORDER IS A CLONE. Orders are created through the ONE factory, so `msg.sender` at the
+    /// factory must be the quoted `locker` (the factory's own check). The helper impersonates the quote's locker
+    /// and funds it, so a test need not carry the depositor's private key. The escrow at birth sets
+    /// verifyingContract = the factory address, hence the signature is made under the FACTORY's domain.
+    function createSigned(OrderQuote.Quote memory q, bytes32 r, bytes32 s, uint8 v, bytes32 cHL, uint256 value)
+        private
+        returns (NinseiEscrow)
+    {
+        address l = q.locker;
+        vm.deal(l, value);
+        vm.prank(l);
+        address escrow = factory.createOrderAndFund{value: value}(q, r, s, v, cHL, PT_LOCKER, PT_VIEW_LOCKER);
+        return NinseiEscrow(payable(escrow));
     }
 
-    /// @dev The same, but with the refusal caught: `try` requires the `new` call to sit DIRECTLY inside it, so the
-    /// wrapper needs its own function rather than `try createWith(...)`.
-    function tryCreate(OrderQuote.Quote memory q, bytes32 cHL, uint256 value) private returns (bool succeeded) {
-        (bytes32 r, bytes32 s, uint8 v) = sign(q);
-        try new NinseiEscrow{value: value}(q, r, s, v, cHL, PT_LOCKER, PT_VIEW_LOCKER) {
+    /// @dev The same, with the refusal caught: `try` needs the factory call directly inside it, so the wrapper
+    /// is its own function rather than `try createSigned(...)`.
+    function tryCreateSigned(OrderQuote.Quote memory q, bytes32 r, bytes32 s, uint8 v, bytes32 cHL, uint256 value)
+        private
+        returns (bool succeeded)
+    {
+        address l = q.locker;
+        vm.deal(l, value);
+        vm.prank(l);
+        try factory.createOrderAndFund{value: value}(q, r, s, v, cHL, PT_LOCKER, PT_VIEW_LOCKER) returns (address) {
             succeeded = true;
         } catch {
             succeeded = false;
         }
+    }
+
+    function createWith(OrderQuote.Quote memory q, bytes32 cHL, uint256 value) private returns (NinseiEscrow) {
+        (bytes32 r, bytes32 s, uint8 v) = signFor(q, address(factory));
+        return createSigned(q, r, s, v, cHL, value);
+    }
+
+    function tryCreate(OrderQuote.Quote memory q, bytes32 cHL, uint256 value) private returns (bool succeeded) {
+        (bytes32 r, bytes32 s, uint8 v) = signFor(q, address(factory));
+        return tryCreateSigned(q, r, s, v, cHL, value);
     }
 
     /// @dev A funded BUY at a given rate: the test pays, the locker is LOCKER, the amount follows the rate.
@@ -388,29 +431,21 @@ contract NinseiEscrowTest {
     /// @dev Removing the signature/key check reddens exactly this: the quote is signed by a key OTHER than the named one.
     function testSignatureByAnotherKeyIsRejected() public {
         OrderQuote.Quote memory q = buyQuote(AMOUNT, 0, FEE_TO);
-        (bytes32 r, bytes32 s, uint8 v) = signWith(q, DELEG_PK); // signed by a key other than quoteKey
+        (bytes32 r, bytes32 s, uint8 v) = signWithFor(q, DELEG_PK, address(factory)); // signed by a key other than quoteKey
         vm.deal(address(this), AMOUNT);
         bool fails;
-        try new NinseiEscrow{value: AMOUNT}(q, r, s, v, commitOf(HALF_LOCKER), PT_LOCKER, PT_VIEW_LOCKER) {
-            fails = false;
-        } catch {
-            fails = true;
-        }
+        fails = !tryCreateSigned(q, r, s, v, commitOf(HALF_LOCKER), AMOUNT);
         require(fails, "a quote signed by another key must be rejected");
     }
 
     /// @dev SUBSTITUTING A FIELD AFTER SIGNING must break recovery: the field is inside the signature, not next to it.
     function testTamperedQuoteIsRejected() public {
         OrderQuote.Quote memory q = buyQuote(AMOUNT, 0, FEE_TO);
-        (bytes32 r, bytes32 s, uint8 v) = sign(q);
+        (bytes32 r, bytes32 s, uint8 v) = signFor(q, address(factory));
         q.amount = AMOUNT + 1; // the field changed after signing
         vm.deal(address(this), AMOUNT + 1);
         bool fails;
-        try new NinseiEscrow{value: AMOUNT + 1}(q, r, s, v, commitOf(HALF_LOCKER), PT_LOCKER, PT_VIEW_LOCKER) {
-            fails = false;
-        } catch {
-            fails = true;
-        }
+        fails = !tryCreateSigned(q, r, s, v, commitOf(HALF_LOCKER), AMOUNT + 1);
         require(fails, "a tampered quote must not verify");
     }
 
@@ -418,17 +453,13 @@ contract NinseiEscrowTest {
     /// address depends on its bytes.
     function testHighSSignatureIsRejected() public {
         OrderQuote.Quote memory q = buyQuote(AMOUNT, 0, FEE_TO);
-        (bytes32 r, bytes32 s, uint8 v) = sign(q);
+        (bytes32 r, bytes32 s, uint8 v) = signFor(q, address(factory));
         uint256 n = 0xFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFEBAAEDCE6AF48A03BBFD25E8CD0364141;
         bytes32 sHigh = bytes32(n - uint256(s));
         uint8 vFlip = v == 27 ? 28 : 27;
         vm.deal(address(this), AMOUNT);
         bool fails;
-        try new NinseiEscrow{value: AMOUNT}(q, r, sHigh, vFlip, commitOf(HALF_LOCKER), PT_LOCKER, PT_VIEW_LOCKER) {
-            fails = false;
-        } catch {
-            fails = true;
-        }
+        fails = !tryCreateSigned(q, r, sHigh, vFlip, commitOf(HALF_LOCKER), AMOUNT);
         require(fails, "a high-s signature must be rejected");
     }
 
@@ -437,14 +468,10 @@ contract NinseiEscrowTest {
     function testUnknownQuoteKeyIsRejected() public {
         OrderQuote.Quote memory q = buyQuote(AMOUNT, 0, FEE_TO);
         q.quoteKey = delegAddr(); // the key is not registered
-        (bytes32 r, bytes32 s, uint8 v) = signWith(q, DELEG_PK);
+        (bytes32 r, bytes32 s, uint8 v) = signWithFor(q, DELEG_PK, address(factory));
         vm.deal(address(this), AMOUNT);
         bool fails;
-        try new NinseiEscrow{value: AMOUNT}(q, r, s, v, commitOf(HALF_LOCKER), PT_LOCKER, PT_VIEW_LOCKER) {
-            fails = false;
-        } catch {
-            fails = true;
-        }
+        fails = !tryCreateSigned(q, r, s, v, commitOf(HALF_LOCKER), AMOUNT);
         require(fails, "a quote key unknown to the registry must be rejected");
     }
 
@@ -493,14 +520,10 @@ contract NinseiEscrowTest {
     function testQuoteForAnotherChainIsRejected() public {
         OrderQuote.Quote memory q = buyQuote(AMOUNT, 0, FEE_TO);
         q.chainId = block.chainid + 1;
-        (bytes32 r, bytes32 s, uint8 v) = sign(q);
+        (bytes32 r, bytes32 s, uint8 v) = signFor(q, address(factory));
         vm.deal(address(this), AMOUNT);
         bool fails;
-        try new NinseiEscrow{value: AMOUNT}(q, r, s, v, commitOf(HALF_LOCKER), PT_LOCKER, PT_VIEW_LOCKER) {
-            fails = false;
-        } catch {
-            fails = true;
-        }
+        fails = !tryCreateSigned(q, r, s, v, commitOf(HALF_LOCKER), AMOUNT);
         require(fails, "a quote signed for another chain must be rejected");
     }
 
@@ -508,14 +531,10 @@ contract NinseiEscrowTest {
     function testRegistryWithoutCodeIsRejected() public {
         OrderQuote.Quote memory q = buyQuote(AMOUNT, 0, FEE_TO);
         q.registry = STRANGER; // an address without code
-        (bytes32 r, bytes32 s, uint8 v) = sign(q);
+        (bytes32 r, bytes32 s, uint8 v) = signFor(q, address(factory));
         vm.deal(address(this), AMOUNT);
         bool fails;
-        try new NinseiEscrow{value: AMOUNT}(q, r, s, v, commitOf(HALF_LOCKER), PT_LOCKER, PT_VIEW_LOCKER) {
-            fails = false;
-        } catch {
-            fails = true;
-        }
+        fails = !tryCreateSigned(q, r, s, v, commitOf(HALF_LOCKER), AMOUNT);
         require(fails, "a registry address with no code must be rejected");
     }
 
@@ -535,10 +554,9 @@ contract NinseiEscrowTest {
         q.registry = address(real);
         q.provider = providerAddr();
         q.quoteKey = delegAddr(); // the quote is signed by a DELEGATED key
-        (bytes32 r, bytes32 s, uint8 v) = signWith(q, DELEG_PK);
+        (bytes32 r, bytes32 s, uint8 v) = signWithFor(q, DELEG_PK, address(factory));
         vm.deal(address(this), AMOUNT);
-        NinseiEscrow escrow =
-            new NinseiEscrow{value: AMOUNT}(q, r, s, v, commitOf(HALF_LOCKER), PT_LOCKER, PT_VIEW_LOCKER);
+        NinseiEscrow escrow = createSigned(q, r, s, v, commitOf(HALF_LOCKER), AMOUNT);
         require(
             escrow.quoteKey() == delegAddr() && escrow.provider() == providerAddr(),
             "a delegated key must be accepted for the wallet that registered it"
@@ -966,10 +984,9 @@ contract NinseiEscrowTest {
         OrderQuote.Quote memory q = mkQuote(
             address(refusingLocker), providerAddr(), address(refusingLocker), USER, AMOUNT, 0, FEE_TO, VALID_UNTIL, 7
         );
-        (bytes32 r, bytes32 s, uint8 v) = sign(q);
+        (bytes32 r, bytes32 s, uint8 v) = signFor(q, address(factory));
         vm.deal(address(this), AMOUNT);
-        NinseiEscrow escrow =
-            new NinseiEscrow{value: AMOUNT}(q, r, s, v, commitOf(HALF_LOCKER), PT_LOCKER, PT_VIEW_LOCKER);
+        NinseiEscrow escrow = createSigned(q, r, s, v, commitOf(HALF_LOCKER), AMOUNT);
         require(escrow.locker() == address(refusingLocker), "the refusing contract must be the locker");
         vm.warp(T1);
         bool fails;
@@ -1836,5 +1853,208 @@ contract NinseiEscrowTest {
             fails = true;
         }
         require(fails, "the other side's half must not refund");
+    }
+
+    // =====================================================================================
+    // 17) ISSUE #114: ONE IMPLEMENTATION, ONE CLONE PER ORDER, CONDITIONS IN THE CLONE'S CODE
+    // =====================================================================================
+
+    /// @dev THE TWO CLONES ARE TWO CONTRACTS (the isolation test of the closed PR #117, carried over to the
+    /// #114 shape): the CODE is shared, the STORAGE and the MONEY are not. Closing one order must not move a
+    /// single wei of the other.
+    function testClonesKeepSeparateMoneyAndState() public {
+        OrderQuote.Quote memory a = buyQuote(AMOUNT, 0, FEE_TO); // the depositor is LOCKER
+        a.salt = keccak256("iso-A");
+        (bytes32 ar, bytes32 as_, uint8 av) = signFor(a, address(factory));
+        OrderQuote.Quote memory b = buyQuote(2 * AMOUNT, 0, FEE_TO);
+        b.salt = keccak256("iso-B");
+        (bytes32 br, bytes32 bs, uint8 bv) = signFor(b, address(factory));
+        vm.deal(LOCKER, 3 * AMOUNT);
+        vm.prank(LOCKER);
+        NinseiEscrow ea = NinseiEscrow(
+            payable(factory.createOrderAndFund{value: AMOUNT}(
+                    a, ar, as_, av, commitOf(HALF_LOCKER), PT_LOCKER, PT_VIEW_LOCKER
+                ))
+        );
+        vm.prank(LOCKER);
+        NinseiEscrow eb = NinseiEscrow(
+            payable(factory.createOrderAndFund{value: 2 * AMOUNT}(
+                    b, br, bs, bv, commitOf(HALF_LOCKER), PT_LOCKER, PT_VIEW_LOCKER
+                ))
+        );
+        require(address(ea) != address(eb), "two orders must live at two addresses");
+        require(ea.amount() == AMOUNT && eb.amount() == 2 * AMOUNT, "each clone must carry its own terms");
+
+        // CLOSE THE FIRST ORDER: nothing of the second must move.
+        vm.warp(T1);
+        ea.refund(HALF_LOCKER);
+        require(address(ea).balance == 0, "the closed order must be empty");
+        (bool fundedB, bool claimedB, bool refundedB, uint256 bb) = eb.status();
+        require(fundedB && !claimedB && !refundedB && bb == 2 * AMOUNT, "the other order's money must be untouched");
+        require(eb.amount() == 2 * AMOUNT && eb.locker() == LOCKER, "the other order's state must be untouched");
+    }
+
+    /// @dev CORRECTION 1 (issue #114): A DIRECT CALL TO THE IMPLEMENTATION MUST BE REFUSED. The implementation
+    /// reads its conditions from the code of the contract it runs in; called directly, it would read its own
+    /// runtime tail. Every entry point - money paths and getters alike - refuses with DirectCall.
+    function testImplementationItselfRefusesDirectCalls() public {
+        NinseiEscrow impl = NinseiEscrow(payable(factory.implementation()));
+        require(address(impl).code.length > 0, "the factory must have deployed an implementation");
+
+        OrderQuote.Quote memory q = buyQuote(AMOUNT, 0, FEE_TO);
+        q.locker = address(this);
+        (bytes32 r, bytes32 s, uint8 v) = signFor(q, address(factory));
+        r; // the quote is only here to make the attempt realistic
+        s;
+        v;
+        vm.deal(address(this), AMOUNT);
+
+        bool fails;
+        try impl.initialize{value: AMOUNT}() {
+            fails = false;
+        } catch {
+            fails = true;
+        }
+        require(fails, "the implementation must not be initializable directly");
+        try impl.markReady() {
+            fails = false;
+        } catch {
+            fails = true;
+        }
+        require(fails, "markReady on the implementation must be refused");
+        try impl.claim(HALF_CLAIMER) {
+            fails = false;
+        } catch {
+            fails = true;
+        }
+        require(fails, "claim on the implementation must be refused");
+        try impl.refund(HALF_LOCKER) {
+            fails = false;
+        } catch {
+            fails = true;
+        }
+        require(fails, "refund on the implementation must be refused");
+        try impl.locker() returns (address payable got) {
+            got;
+            fails = false;
+        } catch {
+            fails = true;
+        }
+        require(fails, "a getter on the implementation must be refused, not answered with the bytecode tail");
+    }
+
+    /// @dev CORRECTION 2 (issue #114): A FACTORY WHOSE IMPLEMENTATION HAS NO CODE MUST REFUSE TO CREATE AN ORDER.
+    /// A DELEGATECALL to a code-less address SUCCEEDS, so such a clone would take ETH and its claim/refund would
+    /// "pass" while doing nothing. The factory is pointed at a codeless address and must stop before deploying.
+    function testFactoryRefusesToCloneWithoutImplementationCode() public {
+        vm.store(address(factory), bytes32(uint256(0)), bytes32(uint256(uint160(address(STRANGER)))));
+        OrderQuote.Quote memory q = buyQuote(AMOUNT, 0, FEE_TO);
+        q.locker = address(this);
+        q.salt = keccak256("no-code-impl");
+        (bytes32 r, bytes32 s, uint8 v) = signFor(q, address(factory));
+        vm.deal(address(this), AMOUNT);
+        bool fails;
+        try factory.createOrderAndFund{value: AMOUNT}(q, r, s, v, commitOf(HALF_LOCKER), PT_LOCKER, PT_VIEW_LOCKER) {
+            fails = false;
+        } catch {
+            fails = true;
+        }
+        require(fails, "an implementation without code must stop the creation of an order");
+    }
+
+    /// @dev CORRECTION 2, THE HASH: a factory pointed at a DIFFERENT contract (code present, wrong hash) must
+    /// also refuse. This is exactly the check a client repeats on chain.
+    function testFactoryRefusesForeignImplementationCode() public {
+        vm.store(address(factory), bytes32(uint256(0)), bytes32(uint256(uint160(address(vault)))));
+        OrderQuote.Quote memory q = buyQuote(AMOUNT, 0, FEE_TO);
+        q.locker = address(this);
+        q.salt = keccak256("foreign-impl");
+        (bytes32 r, bytes32 s, uint8 v) = signFor(q, address(factory));
+        vm.deal(address(this), AMOUNT);
+        bool fails;
+        try factory.createOrderAndFund{value: AMOUNT}(q, r, s, v, commitOf(HALF_LOCKER), PT_LOCKER, PT_VIEW_LOCKER) {
+            fails = false;
+        } catch {
+            fails = true;
+        }
+        require(fails, "an implementation whose code hash is not the recorded one must refuse");
+    }
+
+    /// @dev CORRECTION 2, THE CLIENT'S VIEW: the pair the factory checks is public and self-consistent, and the
+    /// implementation has NO immutable fields, so its code hash is the SAME protocol constant on every network -
+    /// a client can check it exactly as the factory does.
+    function testImplementationAddressAndCodeHashAreCheckableByAClient() public {
+        address impl = factory.implementation();
+        bytes32 recorded = factory.implementationCodeHash();
+        require(impl.code.length > 0, "the client finds the implementation through the factory");
+        require(impl.codehash == recorded, "the live code hash must equal the recorded one (what the factory checks)");
+        require(recorded == keccak256(type(NinseiEscrow).runtimeCode), "the recorded hash must be the canonical one");
+    }
+
+    /// @dev THE CLONE IS AN EIP-1167 PROXY WITH THE CONDITIONS IN ITS CODE. 45 bytes of proxy + 25 words of
+    /// conditions = 845 bytes; the locker word sits right after the proxy. This pins the layout the reader uses.
+    function testCloneIsAProxyWithConditionsInItsCode() public {
+        OrderQuote.Quote memory q = buyQuote(AMOUNT, 0, FEE_TO);
+        q.locker = address(this);
+        q.salt = keccak256("shape");
+        (bytes32 r, bytes32 s, uint8 v) = signFor(q, address(factory));
+        vm.deal(address(this), AMOUNT);
+        address clone =
+            factory.createOrderAndFund{value: AMOUNT}(q, r, s, v, commitOf(HALF_LOCKER), PT_LOCKER, PT_VIEW_LOCKER);
+        bytes memory code = clone.code;
+        require(code.length == 845, "a clone must be 45 proxy bytes plus 25 condition words");
+        require(
+            code[0] == 0x36 && code[1] == 0x3d && code[2] == 0x3d && code[3] == 0x37 && code[4] == 0x3d
+                && code[5] == 0x3d && code[6] == 0x3d && code[7] == 0x36 && code[8] == 0x3d && code[9] == 0x73,
+            "the clone must start with the EIP-1167 prologue"
+        );
+        bytes32 lockerWord;
+        assembly ("memory-safe") {
+            lockerWord := mload(add(code, add(0x20, add(45, mul(4, 0x20)))))
+        }
+        require(address(uint160(uint256(lockerWord))) == address(this), "the conditions must live in the clone's code");
+    }
+
+    // =====================================================================================
+    // 18) GAS (issue #114): creation, markReady and claim of a single order, side by side
+    // =====================================================================================
+
+    event GasMeasured(string name, uint256 gasUsed);
+
+    /// @dev GAS OF EXACTLY ONE ORDER: one `createOrderAndFund` per test, so the gas-report row for that function
+    /// is one call, not an average over differently-shaped cases.
+    function testGasSingleOrderCreation() public {
+        OrderQuote.Quote memory q = buyQuote(AMOUNT, 0, FEE_TO);
+        q.locker = address(this);
+        q.salt = keccak256("gas-single");
+        (bytes32 r, bytes32 s, uint8 v) = signFor(q, address(factory));
+        vm.deal(address(this), AMOUNT);
+        factory.createOrderAndFund{value: AMOUNT}(q, r, s, v, commitOf(HALF_LOCKER), PT_LOCKER, PT_VIEW_LOCKER);
+    }
+
+    /// @dev THE THREE NUMBERS THE ISSUE ASKS TO COMPARE: createOrderAndFund, markReady, claim - one order, one call each.
+    function testGasBreakdown() public {
+        OrderQuote.Quote memory q = buyQuote(AMOUNT, 0, FEE_TO);
+        q.locker = address(this);
+        q.salt = keccak256("gas-breakdown");
+        (bytes32 r, bytes32 s, uint8 v) = signFor(q, address(factory));
+        vm.deal(address(this), AMOUNT);
+
+        uint256 g0 = gasleft();
+        NinseiEscrow escrow = NinseiEscrow(
+            payable(factory.createOrderAndFund{value: AMOUNT}(
+                    q, r, s, v, commitOf(HALF_LOCKER), PT_LOCKER, PT_VIEW_LOCKER
+                ))
+        );
+        emit GasMeasured("createOrderAndFund", g0 - gasleft());
+
+        g0 = gasleft();
+        escrow.markReady();
+        emit GasMeasured("markReady", g0 - gasleft());
+
+        vm.warp(MID);
+        g0 = gasleft();
+        escrow.claim(HALF_CLAIMER);
+        emit GasMeasured("claim", g0 - gasleft());
     }
 }
