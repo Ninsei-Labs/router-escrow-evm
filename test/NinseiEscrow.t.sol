@@ -124,9 +124,6 @@ contract NinseiEscrowTest {
     /// @dev The provider's (maker's) wallet: also the quote signer in the solo case. The key is the same as in
     /// tools/check-quote-eip712.mjs, so the vector from there is checked here too.
     uint256 private constant PROVIDER_PK = 0x59c6995e998f97a5a0044966f0945389dc9e86dae88c7a8412f4603b6b78690d;
-    /// @dev The DEPOSITOR'S BY SIGNATURE key (issue #97, part A): it signs the QUOTE DIGEST, and the factory
-    /// recovers it into `locker`. The key is taken from Anvil's memory - a contour, not money.
-    uint256 private constant DEPOSITOR_PK = 0x5de4111afa1a4b94908f83103eb1f1706367c2e68ca870fc3fb9a804cdab365a;
     /// @dev A delegated quote key (another pair, also from the format check).
     uint256 private constant DELEG_PK = 0x8b3a350cf5c34c9194ca85829a2df0ec3153be0318b5e2d3348e872092edffba;
 
@@ -191,10 +188,6 @@ contract NinseiEscrowTest {
 
     function delegAddr() private pure returns (address) {
         return vm.addr(DELEG_PK);
-    }
-
-    function depositorAddr() private pure returns (address) {
-        return vm.addr(DEPOSITOR_PK);
     }
 
     function setUp() public {
@@ -1573,94 +1566,10 @@ contract NinseiEscrowTest {
         require(NinseiEscrow(payable(first)).termsHash() != bytes32(0), "terms must be non-zero");
     }
 
-    /// @dev THE DEPOSITOR BY SIGNATURE (issue #97, part A): ANYONE may send the transaction, while the depositor
-    /// of record is whoever signed the QUOTE DIGEST. Both the positive path and the refusals are checked: a foreign
-    /// signature, a signature for another factory, a repeat submission. `markReady`/`refund` stay with `locker` by address.
-    function testFactoryByDepositorSignatureAnyoneCanSend() public {
-        NinseiEscrowFactory freshFactory = new NinseiEscrowFactory();
-        OrderQuote.Quote memory q = buyQuote(AMOUNT, 0, FEE_TO);
-        q.locker = depositorAddr();
-        q.salt = keccak256("depositor-order-1");
-        (bytes32 r, bytes32 s, uint8 v) = signFor(q, address(freshFactory));
-        (uint8 dv, bytes32 dr, bytes32 ds) =
-            vm.sign(DEPOSITOR_PK, OrderQuote.digest(q, address(freshFactory), block.chainid));
-
-        address predicted = freshFactory.predict(q, r, s, v, commitOf(HALF_LOCKER), PT_LOCKER, PT_VIEW_LOCKER);
-        vm.deal(STRANGER, AMOUNT);
-        vm.prank(STRANGER); // THE SENDER IS NOT THE DEPOSITOR
-        address created = freshFactory.createOrderAndFundByDepositor{value: AMOUNT}(
-            q, r, s, v, dr, ds, dv, commitOf(HALF_LOCKER), PT_LOCKER, PT_VIEW_LOCKER
-        );
-        require(created == predicted, "the depositor path must give the same predicted address");
-        NinseiEscrow escrow = NinseiEscrow(payable(created));
-        require(escrow.locker() == depositorAddr(), "the signer must be recorded as the depositor");
-
-        // A REPEAT SUBMISSION: a second CREATE2 on the same salt is rejected by the EVM (the address is taken).
-        vm.deal(STRANGER, AMOUNT);
-        vm.prank(STRANGER);
-        bool repeated;
-        try freshFactory.createOrderAndFundByDepositor{value: AMOUNT}(
-            q, r, s, v, dr, ds, dv, commitOf(HALF_LOCKER), PT_LOCKER, PT_VIEW_LOCKER
-        ) {
-            repeated = false;
-        } catch {
-            repeated = true;
-        }
-        require(repeated, "a repeated send must not create a second order");
-
-        // THE DEPOSITOR ROLE STAYS WITH THE SIGNER: they, and only they, mark readiness.
-        vm.prank(STRANGER);
-        bool strangerReady;
-        try escrow.markReady() {
-            strangerReady = false;
-        } catch {
-            strangerReady = true;
-        }
-        require(strangerReady, "a stranger must not mark ready");
-        vm.prank(depositorAddr());
-        escrow.markReady();
-        vm.warp(MID);
-        vm.prank(providerAddr());
-        escrow.claim(HALF_CLAIMER);
-        require(providerAddr().balance == AMOUNT, "the provider must be paid");
-    }
-
-    function testFactoryByDepositorRefusesForeignSignatures() public {
-        NinseiEscrowFactory freshFactory = new NinseiEscrowFactory();
-        NinseiEscrowFactory other = new NinseiEscrowFactory();
-        OrderQuote.Quote memory q = buyQuote(AMOUNT, 0, FEE_TO);
-        q.locker = depositorAddr();
-        q.salt = keccak256("depositor-order-2");
-        (bytes32 r, bytes32 s, uint8 v) = signFor(q, address(freshFactory));
-
-        // 1) A SIGNATURE BY A FOREIGN KEY: the provider signed, but the depositor of record is named depositor.
-        (uint8 wv, bytes32 wr, bytes32 ws) =
-            vm.sign(PROVIDER_PK, OrderQuote.digest(q, address(freshFactory), block.chainid));
-        vm.deal(address(this), AMOUNT);
-        bool foreignKey;
-        try freshFactory.createOrderAndFundByDepositor{value: AMOUNT}(
-            q, r, s, v, wr, ws, wv, commitOf(HALF_LOCKER), PT_LOCKER, PT_VIEW_LOCKER
-        ) {
-            foreignKey = false;
-        } catch {
-            foreignKey = true;
-        }
-        require(foreignKey, "a depositor signature from another key must be refused");
-
-        // 2) A SIGNATURE FOR ANOTHER FACTORY: a different domain (verifyingContract), it will not recover here.
-        (uint8 ov, bytes32 orr, bytes32 os_) =
-            vm.sign(DEPOSITOR_PK, OrderQuote.digest(q, address(other), block.chainid));
-        vm.deal(address(this), AMOUNT);
-        bool foreignFactory;
-        try freshFactory.createOrderAndFundByDepositor{value: AMOUNT}(
-            q, r, s, v, orr, os_, ov, commitOf(HALF_LOCKER), PT_LOCKER, PT_VIEW_LOCKER
-        ) {
-            foreignFactory = false;
-        } catch {
-            foreignFactory = true;
-        }
-        require(foreignFactory, "a depositor signature for another factory must be refused");
-    }
+    /// @dev THE DEPOSITOR-BY-SIGNATURE PATH (`createOrderAndFundByDepositor`) AND ITS TWO TESTS WERE REMOVED
+    /// (issue #7). The factory no longer has that path: `createOrderAndFund` - where the payer and the refund
+    /// recipient are the same address - is the only way to birth an order. The subject of those tests is gone,
+    /// and a silently deleted check would read as lost coverage; this note is their record.
 
     /// @dev THE CASHIER IS PART OF termsHash. The digest is compared against a MIRROR of the formula: remove the
     /// cashier from termsHash in the contract - and this equality stops holding (the breaking run catches exactly that edit).

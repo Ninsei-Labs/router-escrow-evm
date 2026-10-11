@@ -194,7 +194,7 @@ Now `fund` rejects a closed order (`:208`), and the state check comes before the
 ## Tests
 
 ```bash
-forge test --root mvp/contracts      # 41 tests
+forge test --root mvp/contracts      # 104 tests
 npm run test:contracts               # the same via npm
 npm test                             # will run this too, if forge is in PATH
 ```
@@ -285,3 +285,8 @@ tells a working guard from its absence. Earlier mutants (the removed `NotFunded`
    settling at all. No decision has been made, there is no code - and it is an OPTION, not a requirement: without it the protection
    rests on the pre-sign checks.
 
+6. **PENDING THE NEXT REDEPLOY - NOT ON CHAIN YET.** `createOrderAndFundByDepositor` was removed from the
+   factory. With it, one address could pay while the refund went to another (`locker`) - a hop between two
+   addresses that analytics vendors read as a mixing method - and the path bypassed the node's denylist check
+   at firm-quote time, which looks at the `locker` of the signed request. `createOrderAndFund` is left as it is:
+   there the payer and the refund recipient are always the same address (`msg.sender`).

@@ -47,9 +47,6 @@ contract NinseiEscrowFactory {
     /// @notice Only the locker named in the quote may deposit: otherwise one party would send the money while the
     /// `locker` role (the right to refund, the right to mark readiness) went to another.
     error NotLocker();
-    /// @notice The depositor's signature over the quote digest is unfit or did not recover to `locker`:
-    /// the conditions are covered by the provider's signature and the depositor's signature, and they cannot be changed.
-    error BadDepositorSignature();
     /// @notice CREATE2 returned the zero address: the salt is already taken, or the init code is unusable.
     error CloneFailed();
     /// @notice THE IMPLEMENTATION HAS NO CODE (issue #114, correction 2). A DELEGATECALL to an address without
@@ -142,44 +139,7 @@ contract NinseiEscrowFactory {
             );
     }
 
-    /// @notice Create the order AND deposit the money when the DEPOSITOR is recovered FROM THEIR SIGNATURE over the QUOTE
-    /// DIGEST. Anyone may send the transaction (issue #97, part A).
-    function createOrderAndFundByDepositor(
-        OrderQuote.Quote calldata quote,
-        bytes32 sigR,
-        bytes32 sigS,
-        uint8 sigV,
-        bytes32 depositorR,
-        bytes32 depositorS,
-        uint8 depositorV,
-        bytes32 commitHalfLocker,
-        bytes32 edPointLocker,
-        bytes32 edViewPointLocker
-    ) external payable returns (address escrow) {
-        if (msg.value == 0) revert NothingToFund();
-        address depositor = OrderQuote.recover(quote, address(this), block.chainid, depositorR, depositorS, depositorV);
-        if (depositor == address(0) || depositor != quote.locker) revert BadDepositorSignature();
-        escrow = _create(quote, sigR, sigS, sigV, commitHalfLocker, edPointLocker, edViewPointLocker);
-        emit OrderCreated(
-            escrow,
-            quote.locker,
-            quote.claimer,
-            commitHalfLocker,
-            quote.commitHalfClaimer,
-            edPointLocker,
-            quote.edPointClaimer,
-            edViewPointLocker,
-            quote.amount,
-            quote.readyBy,
-            quote.t1,
-            quote.salt,
-            quote.registry,
-            quote.provider,
-            quote.quoteKey
-        );
-    }
-
-    /// @dev The common birth of the escrow for both paths: the implementation checks, then CREATE2 of the clone,
+    /// @dev The common birth of the escrow: the implementation checks, then CREATE2 of the clone,
     /// then `initialize` in the SAME transaction (there is no window in which a clone exists without conditions).
     /// The conditions are inside the init code; the cashier comes in the quote, not as an argument.
     function _create(
