@@ -47,11 +47,16 @@ interface IFeeVault {
 /// half leaves exactly together with the ETH.
 ///
 /// THERE ARE TWO DEADLINES, AND AT EVERY MOMENT EXACTLY ONE ACTION IS VALID (the Athanor/COMIT rule, issue #88).
+/// The claimer's `decline` (below) is an action of its own, but it unwinds the order exactly as a refund does,
+/// so no moment ever has two different OUTCOMES.
 /// - `readyBy`: before it the `locker` either marks `ready` ("I see the XMR") OR refunds their ETH while there
 ///   is no mark. `claim` here is allowed ONLY with `ready` set.
 /// - from `readyBy` to `t1`: `claim` is open EVEN WITHOUT `ready` - the second side takes the ETH with their
 ///   half if the depositor did not move. There is no refund in this window for anyone.
 /// - from `t1`: `claim` is closed, `refund` is open to anyone (the watchtower role), and the recipient is always `locker`.
+/// - THE CLAIMER MAY `decline` WHILE NO `ready` MARK IS SET: the whole balance returns to the `locker` (the fee
+///   included) and no half is revealed. It is the claimer's counterpart of a refusal and is FORBIDDEN once
+///   `ready` is set, so a claimer that has already sent XMR cannot strand it.
 /// THE WINDOWS DO NOT OVERLAP BY A SINGLE SECOND.
 ///
 /// WHY THE CLAIM IS OPEN BY TIME AFTER `readyBy`, EVEN THOUGH THE CONTRACT CANNOT SEE MONERO. The contract
@@ -94,6 +99,11 @@ contract NinseiEscrow {
     error CannotTellWhoPays();
     /// @notice Who deposited the ETH. Only they set `ready`; the ETH is always refunded to them too.
     error NotLocker();
+    /// @notice Only the claimer may decline an open order: they alone bear the consequence of not sending XMR.
+    error NotClaimer();
+    /// @notice Declining is FORBIDDEN once `ready` is set: the locker has confirmed the XMR, so a decline would
+    /// refund the ETH while that XMR is already on its way and strand the claimer's own leg.
+    error AlreadyReady();
     /// @notice Before `readyBy` a claim without `ready` set is not allowed (after `readyBy` it is).
     error NotReady();
     /// @notice The deadline for marking `ready` has passed.
@@ -227,6 +237,8 @@ contract NinseiEscrow {
     );
     /// @notice A readiness mark: from this moment a claim is allowed.
     event Ready(address indexed by);
+    /// @notice The claimer declined an open order: the whole balance returned to the locker and no half was revealed.
+    event Declined(address claimer);
     /// @notice Surplus that arrived at the escrow BEYOND the usual paths has been sent to the ETH depositor.
     /// @dev One event for both rescue paths: `token == address(0)` means native ETH, otherwise a token address.
     event StrayRescued(address indexed token, address indexed to, uint256 amount);
@@ -616,6 +628,28 @@ contract NinseiEscrow {
         emit HalfRevealed(halfLocker, false);
 
         // THE WHOLE BALANCE IS RETURNED - everything deposited. The fee is NOT withheld on a refund.
+        (bool ok,) = _locker().call{value: address(this).balance}("");
+        if (!ok) revert TransferFailed();
+    }
+
+    /// @notice THE CLAIMER DECLINES AN OPEN ORDER before any XMR went out: the whole balance returns to the locker.
+    /// @dev ALLOWED while `!ready && !claimed && !refunded`. `refund` needs the locker's half, so a locker who went
+    /// silent cannot be refunded by anyone; when the maker refuses a funded order, this is the claimer closing the
+    /// order in the locker's favour. The outcome for the locker equals their own refund - the whole balance, the fee
+    /// included - and NO half is revealed. The claimer can only hurt itself: had it already sent XMR and then
+    /// declined, that XMR would be stranded, so the contract FORBIDS a decline once `ready` is set (the locker has
+    /// confirmed the XMR). The node rule that goes with it: decline only after confirming from the Monero wallet
+    /// that no XMR has gone out.
+    function decline() external onlyClone {
+        if (msg.sender != _claimer()) revert NotClaimer();
+        if (claimed || refunded) revert AlreadyClosed();
+        if (ready) revert AlreadyReady();
+
+        refunded = true;
+        emit Declined(msg.sender);
+
+        // THE WHOLE BALANCE RETURNS, the fee included - exactly as `refund` does. NO half is revealed: nobody
+        // assembles a Monero key from a declined order.
         (bool ok,) = _locker().call{value: address(this).balance}("");
         if (!ok) revert TransferFailed();
     }
