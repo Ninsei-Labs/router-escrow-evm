@@ -68,6 +68,7 @@ contract NinseiMakerRegistry {
     /// @notice A provider's record. `exists` is separate from the fields: an empty string and zero fields mean
     /// either "no record" or "a record with an empty endpoint", and it is the registry's job, not the client's, to tell them apart.
     struct Record {
+        /// @notice The maker's node address, for discovery. OPTIONAL: an empty string is a valid state.
         string endpoint;
         bytes32 metaHash;
         uint32 protocolVersion;
@@ -162,6 +163,9 @@ contract NinseiMakerRegistry {
     }
 
     /// @notice Register or update your own record. The provider is the caller: identity is non-transferable.
+    /// @dev `endpoint` is OPTIONAL and may be EMPTY: only its length is checked (against MAX_ENDPOINT_BYTES). The
+    /// registry records identity and a factory, not reachability - discovery is moving off chain - so a maker may
+    /// leave the address empty, while a maker who wants to be reachable directly may still publish one.
     function set(string calldata endpoint, bytes32 metaHash, uint32 protocolVersion, address factory) external {
         if (bytes(endpoint).length > MAX_ENDPOINT_BYTES) revert EndpointTooLong();
         if (factory == address(0)) revert ZeroFactory();
