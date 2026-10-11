@@ -194,7 +194,7 @@ Now `fund` rejects a closed order (`:208`), and the state check comes before the
 ## Tests
 
 ```bash
-forge test --root mvp/contracts      # 104 tests
+forge test --root mvp/contracts      # 110 tests
 npm run test:contracts               # the same via npm
 npm test                             # will run this too, if forge is in PATH
 ```
@@ -204,7 +204,8 @@ What is covered: the order conditions (a zero commitment, zero points including 
 the ban on a second deposit, `markReady` only by the depositor and only in their own window, **`markReady` before the money is deposited**,
 `claim` with the right/wrong half, `claim` without `ready`, `claim` after `t1` and **exactly at `t1`**,
 `refund` before `t1` (by nobody, including the depositor) and after `t1` (by anyone, but the money goes to the `locker`,
-not the caller), the impossibility of a second withdrawal, reentry (`ReentrantClaimer`), a recipient that
+not the caller), **the claimer's `decline` (the whole balance, the fee included, back to the `locker`, no half
+revealed, forbidden once `ready` is set)**, the impossibility of a second withdrawal, reentry (`ReentrantClaimer`), a recipient that
 refuses to accept ETH, **a deposit into an already closed order is rejected**, address prediction by the
 factory, the stability of `termsHash`, and nine rescue checks: a refusal on an open order (ETH and
 tokens), ETH and tokens going to the `locker` after `claim` and after `refund`, "nothing to rescue", an address without code
@@ -289,4 +290,6 @@ tells a working guard from its absence. Earlier mutants (the removed `NotFunded`
    factory. With it, one address could pay while the refund went to another (`locker`) - a hop between two
    addresses that analytics vendors read as a mixing method - and the path bypassed the node's denylist check
    at firm-quote time, which looks at the `locker` of the signed request. `createOrderAndFund` is left as it is:
-   there the payer and the refund recipient are always the same address (`msg.sender`).
+   there the payer and the refund recipient are always the same address (`msg.sender`). The same redeploy
+   carries the escrow's new `decline` (section "Tests"): the claimer may close an open order before any XMR
+   went out, and the whole balance returns to the `locker`.

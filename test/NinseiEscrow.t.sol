@@ -22,6 +22,8 @@ interface Vm {
     function addr(uint256 privateKey) external pure returns (address);
     /// @dev Needed to point a factory at a foreign/codeless implementation to prove correction 2.
     function store(address target, bytes32 slot, bytes32 value) external;
+    /// @dev Needed to pin that a decline emits `Declined(claimer)` and not some other log.
+    function expectEmit(bool checkTopic1, bool checkTopic2, bool checkTopic3, bool checkData) external;
 }
 
 /// @dev A REGISTRY STAND-IN: answers `providerOf(key)` and nothing else. The escrow does not "know" registries,
@@ -120,6 +122,8 @@ contract TokenWithoutTransfer {
 
 contract NinseiEscrowTest {
     Vm private constant vm = Vm(address(uint160(uint256(keccak256("hevm cheat code")))));
+    /// @dev A mirror of `NinseiEscrow.Declined`, emitted in a test to pin that the escrow emits it.
+    event Declined(address claimer);
 
     /// @dev The provider's (maker's) wallet: also the quote signer in the solo case. The key is the same as in
     /// tools/check-quote-eip712.mjs, so the vector from there is checked here too.
@@ -903,6 +907,129 @@ contract NinseiEscrowTest {
             fails = true;
         }
         require(fails, "half of the other side must be rejected");
+    }
+
+    // --- the claimer's decline (issue #8): the counterpart of a refusal ----------------------
+
+    /// @dev When the maker REFUSES a funded order, the claimer closes it and the WHOLE balance returns to the
+    /// locker, exactly as the locker's own refund would - the fee included, and with NO half revealed.
+    function testDeclineRefundsTheLockerTheWholeBalance() public {
+        uint256 fee = AMOUNT * FEE_BPS / 10000;
+        NinseiEscrow escrow = fundedBuy(FEE_BPS, FEE_TO);
+        uint256 lockerBefore = LOCKER.balance;
+        vm.prank(providerAddr()); // in a buy the claimer is the provider
+        vm.expectEmit(false, false, false, true);
+        emit Declined(providerAddr());
+        escrow.decline();
+        require(escrow.refunded(), "a decline must set refunded");
+        require(!escrow.claimed(), "a decline must not mark the order claimed");
+        require(
+            LOCKER.balance == lockerBefore + AMOUNT + fee,
+            "the whole balance, the fee included, must return to the locker"
+        );
+        require(address(escrow).balance == 0, "the escrow must be empty after a decline");
+        require(vault.balanceOf(FEE_TO) == 0, "a decline takes no fee");
+        require(escrow.revealedHalf() == bytes32(0), "a decline must reveal no half");
+        require(!escrow.revealedByClaimer(), "a decline is not a reveal");
+    }
+
+    /// @dev THE OTHER DIRECTION: the provider-locker funds and the user-claimer declines; the provider gets the
+    /// whole balance back and the provider's half is NOT published.
+    function testDeclineRefundsTheLockerInTheSellDirection() public {
+        NinseiEscrow escrow = fundedSell(0, FEE_TO);
+        require(escrow.claimer() == USER, "the user must be the claimer");
+        uint256 before = providerAddr().balance;
+        vm.prank(USER);
+        escrow.decline();
+        require(providerAddr().balance == before + AMOUNT, "the provider-locker must get the whole balance back");
+        require(escrow.revealedHalf() == bytes32(0), "a decline must reveal no half");
+    }
+
+    /// @dev DECLINE IS THE CLAIMER'S ALONE: neither the locker nor a stranger may close the order this way.
+    function testDeclineOnlyClaimer() public {
+        NinseiEscrow escrow = fundedOrder();
+        bool fails;
+        vm.prank(LOCKER);
+        try escrow.decline() {
+            fails = false;
+        } catch {
+            fails = true;
+        }
+        require(fails, "the locker must not decline");
+        vm.prank(STRANGER);
+        try escrow.decline() {
+            fails = false;
+        } catch {
+            fails = true;
+        }
+        require(fails, "a stranger must not decline");
+        require(!escrow.refunded(), "a refused decline must not change the state");
+        require(address(escrow).balance == AMOUNT, "the funds must stay in the escrow");
+    }
+
+    /// @dev THE SAFETY RULE OF THE DECLINE: once `ready` is set the locker has confirmed the XMR, so a decline
+    /// could refund the ETH while that XMR is already on its way and strand the claimer's own leg. FORBIDDEN.
+    function testDeclineForbiddenAfterReady() public {
+        NinseiEscrow escrow = fundedOrder();
+        vm.prank(LOCKER);
+        escrow.markReady();
+        bool fails;
+        vm.prank(providerAddr());
+        try escrow.decline() {
+            fails = false;
+        } catch {
+            fails = true;
+        }
+        require(fails, "a decline after ready must be refused");
+        require(!escrow.refunded() && !escrow.claimed(), "the refusal must not change the state");
+        require(address(escrow).balance == AMOUNT, "the funds must stay in the escrow");
+    }
+
+    /// @dev A CLOSED ORDER CANNOT BE DECLINED: neither after a claim nor after a refund.
+    function testDeclineForbiddenWhenTheOrderIsClosed() public {
+        NinseiEscrow claimedOne = fundedOrder();
+        vm.prank(LOCKER);
+        claimedOne.markReady();
+        vm.warp(MID);
+        claimedOne.claim(HALF_CLAIMER);
+        bool fails;
+        vm.prank(providerAddr());
+        try claimedOne.decline() {
+            fails = false;
+        } catch {
+            fails = true;
+        }
+        require(fails, "a claimed order cannot be declined");
+
+        NinseiEscrow refundedOne = fundedOrder();
+        vm.warp(T1);
+        refundedOne.refund(HALF_LOCKER);
+        vm.prank(providerAddr());
+        try refundedOne.decline() {
+            fails = false;
+        } catch {
+            fails = true;
+        }
+        require(fails, "a refunded order cannot be declined");
+    }
+
+    /// @dev THE CLAIM WINDOW, WITHOUT A MARK: a claim is valid here, and so is a decline - both unwind the order,
+    /// so the decline closes it in the locker's favour and the claim is then refused.
+    function testDeclineClosesTheOrderInTheClaimWindow() public {
+        NinseiEscrow escrow = fundedOrder();
+        vm.warp(MID); // [readyBy, t1): a claim is valid even without the mark (#88)
+        require(!escrow.ready(), "the stand must carry no mark");
+        vm.prank(providerAddr());
+        escrow.decline();
+        require(escrow.refunded(), "the decline must close the order");
+        require(address(escrow).balance == 0, "the balance must return to the locker");
+        bool fails;
+        try escrow.claim(HALF_CLAIMER) {
+            fails = false;
+        } catch {
+            fails = true;
+        }
+        require(fails, "a declined order cannot be claimed");
     }
 
     function testClosedOrderStaysClosed() public {
