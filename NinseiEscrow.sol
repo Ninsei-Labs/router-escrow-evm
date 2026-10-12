@@ -57,6 +57,10 @@ interface IFeeVault {
 /// - THE CLAIMER MAY `decline` WHILE NO `ready` MARK IS SET: the whole balance returns to the `locker` (the fee
 ///   included) and no half is revealed. It is the claimer's counterpart of a refusal and is FORBIDDEN once
 ///   `ready` is set, so a claimer that has already sent XMR cannot strand it.
+///   THE NODE'S SIDE OF THAT RULE IS ITS OWN RECORD, NOT A SEARCH OF THE WALLET: it writes the txid of its payout
+///   together with the SIGNED TRANSACTION before relaying and afterwards looks up exactly that txid. No record
+///   means no payout was made; a recorded txid the wallet does not know means neither a decline nor a payment
+///   until that same transaction is re-broadcast (see `decline` below).
 /// THE WINDOWS DO NOT OVERLAP BY A SINGLE SECOND.
 ///
 /// WHY THE CLAIM IS OPEN BY TIME AFTER `readyBy`, EVEN THOUGH THE CONTRACT CANNOT SEE MONERO. The contract
@@ -102,7 +106,9 @@ contract NinseiEscrow {
     /// @notice Only the claimer may decline an open order: they alone bear the consequence of not sending XMR.
     error NotClaimer();
     /// @notice Declining is FORBIDDEN once `ready` is set: the locker has confirmed the XMR, so a decline would
-    /// refund the ETH while that XMR is already on its way and strand the claimer's own leg.
+    /// refund the ETH while that XMR is already on its way and strand the claimer's own leg. The node's side is
+    /// its OWN RECORD, not a search of the wallet: no record means no payout was made, and a recorded txid the
+    /// wallet does not know holds the order until that same transaction is re-broadcast (see `decline` below).
     error AlreadyReady();
     /// @notice Before `readyBy` a claim without `ready` set is not allowed (after `readyBy` it is).
     error NotReady();
@@ -632,14 +638,20 @@ contract NinseiEscrow {
         if (!ok) revert TransferFailed();
     }
 
-    /// @notice THE CLAIMER DECLINES AN OPEN ORDER before any XMR went out: the whole balance returns to the locker.
+    /// @notice THE CLAIMER DECLINES AN OPEN ORDER while no XMR has gone out: the whole balance returns to the locker.
     /// @dev ALLOWED while `!ready && !claimed && !refunded`. `refund` needs the locker's half, so a locker who went
     /// silent cannot be refunded by anyone; when the maker refuses a funded order, this is the claimer closing the
     /// order in the locker's favour. The outcome for the locker equals their own refund - the whole balance, the fee
     /// included - and NO half is revealed. The claimer can only hurt itself: had it already sent XMR and then
     /// declined, that XMR would be stranded, so the contract FORBIDS a decline once `ready` is set (the locker has
-    /// confirmed the XMR). The node rule that goes with it: decline only after confirming from the Monero wallet
-    /// that no XMR has gone out.
+    /// confirmed the XMR). THE NODE'S RULE THAT GOES WITH IT IS ITS OWN RECORD, NOT A SEARCH OF THE WALLET: it
+    /// writes the txid of its payout together with the SIGNED TRANSACTION before relaying (`transfer` with
+    /// `do_not_relay`, `get_tx_metadata`, then `relay_tx`) and afterwards looks up exactly that txid. No record
+    /// means no payout was made; a recorded txid the wallet does not know means NEITHER a decline NOR a payment
+    /// until that same transaction is re-broadcast - it spends the same outputs, so a second payment is impossible,
+    /// and if the network will not take it the deal stays open and the node reports an error to the operator.
+    /// A search by the deal's Monero address is NOT this rule: an address can be reused, and a payout for an older
+    /// deal would then be mistaken for this one.
     function decline() external onlyClone {
         if (msg.sender != _claimer()) revert NotClaimer();
         if (claimed || refunded) revert AlreadyClosed();

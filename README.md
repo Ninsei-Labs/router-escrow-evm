@@ -205,7 +205,8 @@ the ban on a second deposit, `markReady` only by the depositor and only in their
 `claim` with the right/wrong half, `claim` without `ready`, `claim` after `t1` and **exactly at `t1`**,
 `refund` before `t1` (by nobody, including the depositor) and after `t1` (by anyone, but the money goes to the `locker`,
 not the caller), **the claimer's `decline` (the whole balance, the fee included, back to the `locker`, no half
-revealed, forbidden once `ready` is set)**, the impossibility of a second withdrawal, reentry (`ReentrantClaimer`), a recipient that
+revealed, forbidden once `ready` is set - the node's own rule is its recorded payout txid, never a search of the
+wallet)**, the impossibility of a second withdrawal, reentry (`ReentrantClaimer`), a recipient that
 refuses to accept ETH, **a deposit into an already closed order is rejected**, address prediction by the
 factory, the stability of `termsHash`, and nine rescue checks: a refusal on an open order (ETH and
 tokens), ETH and tokens going to the `locker` after `claim` and after `refund`, "nothing to rescue", an address without code
@@ -291,5 +292,9 @@ tells a working guard from its absence. Earlier mutants (the removed `NotFunded`
    addresses that analytics vendors read as a mixing method - and the path bypassed the node's denylist check
    at firm-quote time, which looks at the `locker` of the signed request. `createOrderAndFund` is left as it is:
    there the payer and the refund recipient are always the same address (`msg.sender`). The same redeploy
-   carries the escrow's new `decline` (section "Tests"): the claimer may close an open order before any XMR
-   went out, and the whole balance returns to the `locker`.
+   carries the escrow's new `decline` (section "Tests"): the claimer may close an open order while no XMR has
+   gone out, and the whole balance returns to the `locker`. THE NODE KNOWS THIS FROM ITS OWN RECORD: it writes the
+   txid of its payout together with the signed transaction before relaying and afterwards looks up exactly that
+   txid. No record means no payout was made, and a recorded txid the wallet does not know means neither a decline
+   nor a payment until that same transaction is re-broadcast. A search of the wallet by the deal's Monero address
+   is NOT this rule: a reused address would let a payout for an older deal be mistaken for this one.
