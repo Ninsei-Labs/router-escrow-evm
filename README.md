@@ -1,6 +1,6 @@
 # The contracts: the escrow of a single deal
 
-A Foundry project that lives inside the demo repository. There are no dependencies: no `forge-std`, no
+A Foundry project with no dependencies: no `forge-std`, no
 submodule, no `lib/` - the tests declare the cheat codes they need themselves (see `test/NinseiEscrow.t.sol`).
 
 ```

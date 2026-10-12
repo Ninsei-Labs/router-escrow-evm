@@ -6,7 +6,7 @@
 // VISIBLE and must require a conscious update of the recorded fingerprint; it must never slip through
 // as an ordinary edit.
 //
-// SELF-CONTAINED: this repository needs nothing from the demo repository and touches no network. The
+// SELF-CONTAINED: this repository needs nothing from the mirror and touches no network. The
 // recorded blob ids are git blob hashes (sha1 of "blob <len>\0<content>"), computed here directly, so
 // the guard does not even need the git binary.
 //
@@ -16,12 +16,12 @@
 //   2. BLOB IDENTITY. For every listed path the recorded git blob id equals the id of the file on
 //      disk - the same id `git hash-object <file>` prints.
 //   3. CANONICAL DIGEST. sha256 of the listing lines sorted by path and joined with "\n" (no trailing
-//      newline) equals the pinned digest. That digest is the number the demo repository
-//      (aleksraiden/arrakisswap-demo) computes over mvp/contracts/** by the SAME rule; the two agreeing
-//      is exactly what makes this copy provably byte-identical.
+//      newline) equals the pinned digest. That digest is the number the mirror computes over the same
+//      sources by the SAME rule; the two agreeing is exactly what makes this copy provably
+//      byte-identical.
 //
-// THE PATHS. Entries are labelled with the paths the sources carry in the demo repository
-// (mvp/contracts/<rel>), because the fingerprint identifies those sources. This repository is a
+// THE PATHS. Entries are labelled with the paths the sources carry THERE (mvp/contracts/<rel>),
+// because the fingerprint identifies those sources. This repository is a
 // byte-for-byte copy of that tree with the mvp/contracts/ wrapper removed, so an entry is resolved
 // here by stripping the mvp/contracts/ prefix.
 //
@@ -39,7 +39,7 @@ const PREFIX = "mvp/contracts/";
 // Canonical digests: sha256 of the listing lines, sorted by path, joined with "\n", no trailing newline.
 // SOURCES_DIGEST is fixed by the project owner's specification of the transfer.
 const SOURCES_DIGEST = "a8437b2cce574825b3bee34564e68f24e00b84eed9d95f2121065ddfa26c5aa5";
-const SUPPORT_DIGEST = "30e48c3d51d5fac13ca8a7b7e2b031a24e8d97c432257e6bcecb777de0b621ee";
+const SUPPORT_DIGEST = "5abe88ccd0f5d30b06d2d37fa72dc9ed429651f60d932eaae58d10165abfe732";
 
 const SOURCES_FILE = join(ROOT, "fingerprint", "sources.txt");
 const SUPPORT_FILE = join(ROOT, "fingerprint", "support.txt");
