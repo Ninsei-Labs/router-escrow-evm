@@ -1,6 +1,6 @@
 # Foundry project for the Ninsei contracts.
 #
-# It lives inside the demo repository and deliberately without forge-std: the Foundry cheat codes are declared by
+# It is deliberately without forge-std: the Foundry cheat codes are declared by
 # the tests themselves (see test/NinseiEscrow.t.sol), so there is no submodule and no lib/ here - as with the rest
 # of the project, the contracts have zero external dependencies.
 
