@@ -72,7 +72,7 @@ them itself: they can only be returned to the depositor with `rescueToken` after
 
 ## The fee: immutable, but a fee
 
-Since 2026-09-27 the escrow withholds the ArrakisSwap fee. The shape was chosen so that **atomicity does not suffer
+Since 2026-09-27 the escrow withholds the NinseiSwap fee. The shape was chosen so that **atomicity does not suffer
 and a failed deal costs nothing**: the escrow takes `amount + fee`, `claim()` gives `amount`
 to the claimer and `fee` to the fee recipient, `refund()` returns EVERYTHING to the depositor. The fee is taken from the side
 that deposits ETH - the user in a buy of XMR, the provider node in a sell of XMR; in both

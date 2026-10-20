@@ -1,4 +1,4 @@
-// SOURCE FINGERPRINT GUARD for the ArrakisSwap contracts.
+// SOURCE FINGERPRINT GUARD for the NinseiSwap contracts.
 //
 // WHY THIS EXISTS. Every predicted order address and every termsHash commitment is derived from the
 // escrow bytecode, which is derived from these sources byte for byte. One changed byte in a source
