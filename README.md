@@ -284,6 +284,28 @@ tells a working guard from its absence. Earlier mutants (the removed `NotFunded`
 3. A deployment is declared successful only with the output of `check:deployed` in hand: from which commit the
    code on the chain was built is not something the tool determines - it answers only the question "does it match the build here".
 
+## Releasing: a tag deploys, a PR records the addresses
+
+A GitHub Release is the trigger. The tag decides the network:
+
+| Tag | Network | Environment |
+| --- | --- | --- |
+| `contracts-testnet-*` | Arbitrum Sepolia (421614) | `contracts-testnet` |
+| `contracts-mainnet-*` | Arbitrum One (42161) | `contracts-mainnet` |
+
+Any other tag is ignored by the workflow. The tag must point at a commit that is already on `main`; the prepare
+job refuses anything else. The release does not skip the gate: `security` runs first, and the environment can
+require reviewers. The factory and the escrow have no owner, so the approval is the last human stop.
+
+After a broadcast the workflow writes `deployments/<chainId>.json` and opens a pull request against `main` with it.
+The manifest carries the tag, commit, compiler, factory, cashier, registry, implementation, implementation code
+hash and transaction hashes. It is the source of truth for the node and the clients; addresses are not copied by
+hand. The PR is opened with `DEPLOY_PR_TOKEN` when that secret exists, because a PR created with `github.token`
+does not trigger its own checks. Add the secret with `contents: write` and `pull-requests: write`.
+
+A manual `workflow_dispatch` still works for a dry run and for a hand-driven deployment; it produces the artifact
+but not the manifest PR. Set `broadcast: true` and type `deploy-<network>` to send transactions.
+
 ## What is next
 
 1. **DONE 27.09.2026:** the router with the fee was deployed (`0x9f856cd9c14fd9493961473b804039b09a4012ef`,
