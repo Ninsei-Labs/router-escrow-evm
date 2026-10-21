@@ -27,7 +27,7 @@ via_ir = true
 
 # The compiler version is pinned: the build must be reproducible rather than depend on whichever
 # solc the person who ran the tests happened to have.
-solc_version = "0.8.24"
+solc_version = "0.8.37"
 # Arbitrum One (the MVP target network) supports the Paris opcode set.
 evm_version = "paris"
 
