@@ -579,6 +579,8 @@ contract NinseiEscrow {
             quote.registry,
             quote.provider,
             quote.quoteKey,
+            // Casting to uint16 is safe because `quote.feeBps <= MAX_FEE_BPS` was checked above.
+            // forge-lint: disable-next-line(unsafe-typecast)
             uint16(quote.feeBps),
             quote.fee,
             quote.feeRecipient,

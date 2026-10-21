@@ -44,3 +44,30 @@ verbosity = 1
 # Today this breaks nothing: the new factory is not deployed yet, and predict and order creation take the BYTECODE
 # FROM A SINGLE SOURCE, so they stay consistent with each other. Orders of the previous rules work by
 # their own contracts and do not depend on this setting.
+
+# LINT POLICY. These detectors are design statements, not defects, and each is named here instead of being silenced
+# with a bare comment:
+#   arbitrary-send-eth          - every ETH recipient (claimer, locker, cashier) comes from the SIGNED terms or from
+#                                 `msg.sender` on a decline; the caller cannot choose it.
+#   block-timestamp             - readyBy/t1 are deadlines in seconds by protocol; a validator's few seconds of drift
+#                                 cannot move a window measured in hours.
+#   ecrecover                   - quote signatures are checked with the low-s rule in OrderQuote.recover; the half check
+#                                 uses a fixed v and a scalar-derived s, not an attacker-supplied signature.
+#   encode-packed-collision     - the clone init code concatenates a 45-byte proxy and one fixed-shape conditions blob;
+#                                 the length prefix is written before both, so no boundary can shift.
+#   missing-events-access-control - `remove()` deletes the record and emits ProviderRemoved in the same call; the linter
+#                                 does not tie the event to the delete.
+#   reentrancy-events           - state flags (claimed/refunded/ready) are set before every value transfer, so a
+#                                 reentrant call reverts; events are emitted in the same order the state changes.
+[lint]
+exclude_lints = [
+  "arbitrary-send-eth",
+  "block-timestamp",
+  "ecrecover",
+  "encode-packed-collision",
+  "missing-events-access-control",
+  "reentrancy-events",
+]
+
+[fuzz]
+runs = 512

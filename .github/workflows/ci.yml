@@ -43,6 +43,11 @@ jobs:
       - name: forge test
         run: forge test
 
+      # HIGH-SEVERITY LINT IS A GATE. Design-level detectors that are always true for this escrow are excluded with
+      # their reasons in foundry.toml; a new high-severity finding has to be explained or fixed before merge.
+      - name: forge lint
+        run: forge lint --severity high
+
       # `forge fmt --check` IS ENFORCED, AND THE SOURCES ARE STILL BYTE-FROZEN. Both hold at once because
       # the frozen bytes were run through `forge fmt` BEFORE the fingerprint below was taken: the transfer
       # brought the tree here already formatted and `sources.txt`/`support.txt` were recomputed over those

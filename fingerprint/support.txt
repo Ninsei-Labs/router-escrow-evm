@@ -1,3 +1,3 @@
 mvp/contracts/.gitignore 83f939c726835e7d005a8e331e782556e4dbdcf3
 mvp/contracts/README.md 85452140933e423b6dd5a1e74c3dee49777991fa
-mvp/contracts/foundry.toml ff77cd2b18e6b9fb826ed3cd24ee02b8b0e5fb37
+mvp/contracts/foundry.toml a6a41cc56a6f9be04a63918b41c97ac895a75ede
