@@ -46,12 +46,24 @@ jobs:
           slither-config: slither.config.json
           slither-args: --compile-force-framework foundry
 
+      # CODE SCANNING NEEDS CODE SECURITY ON A PRIVATE REPOSITORY. Until that is enabled, the upload would fail the
+      # whole job after Slither itself passed; the SARIF is kept as an artifact instead, and the upload starts working
+      # the moment Code Security is on without another change here.
       - name: Upload the Slither report
         if: always() && hashFiles('slither.sarif') != ''
+        continue-on-error: true
         uses: github/codeql-action/upload-sarif@v4
         with:
           sarif_file: slither.sarif
           category: slither
+
+      - name: Keep the Slither SARIF
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: slither-sarif
+          path: slither.sarif
+          if-no-files-found: ignore
 
   aderyn:
     name: Aderyn
@@ -72,3 +84,13 @@ jobs:
         uses: Cyfrin/aderyn-ci@v0.0.10
         with:
           fail-on: high
+
+      # THE REPORT IS AN ARTIFACT EVEN WHEN THE GATE IS RED: a high finding must be readable without rerunning the
+      # analyzer on a laptop, and the markdown names the detector and the line.
+      - name: Keep the Aderyn report
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: aderyn-report
+          path: aderyn-report-*.md
+          if-no-files-found: ignore
