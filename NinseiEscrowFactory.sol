@@ -23,6 +23,8 @@ import {OrderQuote} from "./OrderQuote.sol";
 /// the SAME build would carry two different `extcodehash` values - and the interface policy "one code, one
 /// hash" (a provider may run their own factory of the same code; the client checks the code) would break.
 /// In storage the address does not touch the factory's code, so the code is one value for all deployments.
+// aderyn-fp-next-line(contract-locks-ether) - the factory keeps no ETH: every payable entry forwards msg.value
+// to the clone in the same call, and a withdraw function would create a path for money it never holds.
 contract NinseiEscrowFactory {
     /// @notice The order has been created. All fields, so a side can check the order against the chain, not against chat.
     event OrderCreated(
@@ -190,6 +192,7 @@ contract NinseiEscrowFactory {
         bytes memory conditions = abi.encode(
             quote, sigR, sigS, sigV, commitHalfLocker, edPointLocker, edViewPointLocker
         );
+        // aderyn-fp-next-line(abi-encode-packed-hash-collision) - the proxy prefix is a fixed 45-byte blob.
         bytes memory proxy = abi.encodePacked(
             hex"363d3d373d3d3d363d73", // the EIP-1167 proxy prologue
             implementation,
@@ -200,6 +203,8 @@ contract NinseiEscrowFactory {
         // THE LENGTH PREFIX IS TWO BYTES. The current set is 877 bytes, but a future condition must fail loudly rather
         // than be truncated into a clone with a cut tail.
         if (runtimeLen > type(uint16).max) revert InitCodeTooLarge();
+        // aderyn-fp-next-line(abi-encode-packed-hash-collision) - the length prefix and the fixed layout make the
+        // concatenation unambiguous; the result is init code, not a hash of user-chosen parts.
         return abi.encodePacked(
             hex"3d", // RETURNDATASIZE -> 0 (the future memory destination)
             bytes1(0x61), // PUSH2

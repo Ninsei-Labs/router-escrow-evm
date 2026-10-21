@@ -641,6 +641,7 @@ contract NinseiEscrow {
             (bool okTip,) = msg.sender.call{value: tip}("");
             if (!okTip) revert TransferFailed();
         }
+        // aderyn-fp-next-line(eth-send-unchecked-address) - the recipient is the signed claimer, checked above.
         (bool okClaimer,) = _claimer().call{value: payout}("");
         if (!okClaimer) revert TransferFailed();
 
@@ -693,6 +694,7 @@ contract NinseiEscrow {
 
         // THE WHOLE BALANCE RETURNS, the fee included - exactly as `refund` does. NO half is revealed: nobody
         // assembles a Monero key from a declined order.
+        // aderyn-fp-next-line(eth-send-unchecked-address) - the recipient is the signed locker.
         (bool ok,) = _locker().call{value: address(this).balance}("");
         if (!ok) revert TransferFailed();
     }
@@ -703,6 +705,7 @@ contract NinseiEscrow {
         uint256 balance = address(this).balance;
         if (balance == 0) revert NothingToRescue();
         emit StrayRescued(address(0), _locker(), balance);
+        // aderyn-fp-next-line(eth-send-unchecked-address) - the recipient is the signed locker.
         (bool ok,) = _locker().call{value: balance}("");
         if (!ok) revert TransferFailed();
     }
