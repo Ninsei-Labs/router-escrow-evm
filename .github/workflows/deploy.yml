@@ -324,8 +324,8 @@ jobs:
           base: main
           branch: develop/deploy-${{ github.event.release.tag_name }}
           add-paths: deployments
-          commit-message: "deploy: record ${{ needs.prepare.outputs.network }} addresses from ${{ github.event.release.tag_name }}"
-          title: "deploy: record ${{ needs.prepare.outputs.network }} addresses from ${{ github.event.release.tag_name }}"
+          commit-message: "ci(deploy): record ${{ needs.prepare.outputs.network }} addresses from ${{ github.event.release.tag_name }}"
+          title: "ci(deploy): record ${{ needs.prepare.outputs.network }} addresses from ${{ github.event.release.tag_name }}"
           body-path: deployment-addresses.md
           delete-branch: false
 
