@@ -73,17 +73,33 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v7
 
-      # ADERYN READS THE TREE, so it needs no compiler of its own; Foundry is here only because the action detects the
-      # project layout and because a future Aderyn build may compile.
+      # ADERYN READS THE TREE, so it needs no compiler of its own; Foundry is here because the project layout is Foundry
+      # and a future Aderyn build may compile.
       - name: Install Foundry v1.8.5
         uses: foundry-rs/foundry-toolchain@v1
         with:
           version: v1.8.5
 
+      # THE CLI IS RUN DIRECTLY, NOT THROUGH THE ACTION. The action deletes its markdown and JSON reports after
+      # reading them, so a red gate left no artifact to inspect. Two runs keep the count and the human report.
+      - name: Install Aderyn
+        run: npm install -g @cyfrin/aderyn@0.6
+
       - name: Run Aderyn
-        uses: Cyfrin/aderyn-ci@v0.0.10
-        with:
-          fail-on: high
+        run: |
+          set -eu
+          aderyn . -o aderyn-report.json --skip-update-check
+          aderyn . -o aderyn-report.md --no-snippets --skip-update-check
+
+      - name: Fail on a high Aderyn issue
+        run: |
+          set -eu
+          node -e '
+            const r = JSON.parse(require("node:fs").readFileSync("aderyn-report.json", "utf8"));
+            const high = Number(r.issue_count.high || 0), low = Number(r.issue_count.low || 0);
+            console.log(`Aderyn: ${high} high, ${low} low`);
+            if (high > 0) process.exit(1);
+          '
 
       # THE REPORT IS AN ARTIFACT EVEN WHEN THE GATE IS RED: a high finding must be readable without rerunning the
       # analyzer on a laptop, and the markdown names the detector and the line.
@@ -92,5 +108,7 @@ jobs:
         uses: actions/upload-artifact@v7
         with:
           name: aderyn-report
-          path: aderyn-report-*.md
+          path: |
+            aderyn-report.md
+            aderyn-report.json
           if-no-files-found: ignore
