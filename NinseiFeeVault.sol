@@ -48,12 +48,12 @@ contract NinseiFeeVault {
     /// impossible to aim at the wrong recipient, and the contract never keeps hidden leftovers. State is
     /// zeroed BEFORE the transfer: a wallet that refuses does not leave the accrual half-spent, and reentry
     /// cannot withdraw twice.
+    // The recipient is msg.sender and the amount is its own credit.
+    // aderyn-fp-next-line(eth-send-unchecked-address)
     function withdraw() external {
         uint256 amount = balanceOf[msg.sender];
         if (amount == 0) revert NothingToWithdraw();
         balanceOf[msg.sender] = 0;
-        // The recipient is msg.sender and the amount is its own credit.
-        // aderyn-fp-next-line(eth-send-unchecked-address)
         (bool ok,) = msg.sender.call{value: amount}("");
         if (!ok) revert TransferFailed();
         emit Withdrawn(msg.sender, amount);

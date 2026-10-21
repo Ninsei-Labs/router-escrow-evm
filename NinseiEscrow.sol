@@ -641,8 +641,6 @@ contract NinseiEscrow {
             (bool okTip,) = msg.sender.call{value: tip}("");
             if (!okTip) revert TransferFailed();
         }
-        // The recipient is the signed claimer, checked above.
-        // aderyn-fp-next-line(eth-send-unchecked-address)
         (bool okClaimer,) = _claimer().call{value: payout}("");
         if (!okClaimer) revert TransferFailed();
 
@@ -656,6 +654,8 @@ contract NinseiEscrow {
 
     /// @notice Refund the ETH BEFORE `readyBy` WHILE THERE IS NO MARK, OR AFTER `t1`. By presenting your half; anyone
     /// may send the call.
+    // The recipient is the signed locker, not a caller-chosen address.
+    // aderyn-fp-next-line(eth-send-unchecked-address)
     function refund(bytes32 halfLocker) external onlyClone {
         if (claimed || refunded) revert AlreadyClosed();
         if (block.timestamp < _t1() && (block.timestamp >= _readyBy() || ready)) revert TooEarly();
@@ -695,20 +695,18 @@ contract NinseiEscrow {
 
         // THE WHOLE BALANCE RETURNS, the fee included - exactly as `refund` does. NO half is revealed: nobody
         // assembles a Monero key from a declined order.
-        // The recipient is the signed locker.
-        // aderyn-fp-next-line(eth-send-unchecked-address)
         (bool ok,) = _locker().call{value: address(this).balance}("");
         if (!ok) revert TransferFailed();
     }
 
     /// @notice Take ETH that arrived at the escrow BEYOND the usual paths. Only after closing, and always to `locker`.
+    // The recipient is the signed locker, not a caller-chosen address.
+    // aderyn-fp-next-line(eth-send-unchecked-address)
     function rescueStrayEth() external onlyClone {
         if (!claimed && !refunded) revert NotClosed();
         uint256 balance = address(this).balance;
         if (balance == 0) revert NothingToRescue();
         emit StrayRescued(address(0), _locker(), balance);
-        // The recipient is the signed locker.
-        // aderyn-fp-next-line(eth-send-unchecked-address)
         (bool ok,) = _locker().call{value: balance}("");
         if (!ok) revert TransferFailed();
     }
