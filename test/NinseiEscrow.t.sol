@@ -11,6 +11,8 @@ import {OrderQuote} from "../OrderQuote.sol";
 /// the "zero dependencies" rule applies to the tests too - an extra submodule in the repository is not needed.
 interface Vm {
     function deal(address who, uint256 amount) external;
+    /// @dev Fuzz inputs are clamped to the range the contract can actually see.
+    function bound(uint256 x, uint256 min, uint256 max) external pure returns (uint256);
     function warp(uint256 timestamp) external;
     function prank(address who) external;
     /// @dev Needed where what matters is not "it reverted" but the EXACT reason for the refusal.
@@ -751,6 +753,61 @@ contract NinseiEscrowTest {
         bytes32 d1 = OrderQuote.digest(q1, address(this), block.chainid);
         bytes32 d2 = OrderQuote.digest(q2, address(this), block.chainid);
         require(d1 != d2, "claimTip is inside the signed set: a change must change the digest");
+    }
+
+    /// @dev Fuzz inputs are mapped into a range instead of using `vm.bound`: the cheatcode is not part of the minimal
+    /// Vm surface this file declares, and a local modulo keeps the tests independent of cheatcode changes.
+    function clamp(uint256 x, uint256 lo, uint256 hi) private pure returns (uint256) {
+        require(hi >= lo, "empty range");
+        uint256 span = hi - lo + 1;
+        if (span == 0) return lo;
+        return lo + (x % span);
+    }
+
+    /// @dev FUZZ: the fee the escrow stores is always the signed rate applied by the contract's own formula, and the
+    /// direction stays "fee on top" for a buy. A division or rounding drift would show here at some amount.
+    function testFuzzFeeFollowsTheContractFormula(uint256 amount, uint16 bps) public {
+        amount = clamp(amount, 1, 1e30);
+        bps = uint16(clamp(uint256(bps), 0, 200));
+        OrderQuote.Quote memory q = buyQuote(amount, bps, FEE_TO);
+        uint256 fee = amount * bps / 10000;
+        vm.deal(address(this), amount + fee);
+        NinseiEscrow escrow = createWith(q, commitOf(HALF_LOCKER), amount + fee);
+        require(escrow.fee() == fee, "the stored fee must be amount * bps / 10000");
+        require(escrow.feeBps() == bps, "the stored rate must be the signed one");
+        require(escrow.feeOnTop(), "a buy pays the fee on top");
+    }
+
+    /// @dev FUZZ: for every tip the escrow accepts, the sender takes exactly the tip and the claimer exactly the rest.
+    /// The sum is the payout at both ends, so no wei is created or lost by the split.
+    function testFuzzClaimTipSplitIsExact(uint256 amount, uint256 tip) public {
+        amount = clamp(amount, 1, 1e24);
+        tip = clamp(tip, 0, amount);
+        OrderQuote.Quote memory q = sellQuote(amount, 0, FEE_TO);
+        q.claimTip = tip;
+        vm.deal(address(this), amount);
+        NinseiEscrow escrow = createWith(q, commitOf(HALF_LOCKER), amount);
+        vm.prank(providerAddr());
+        escrow.markReady();
+        vm.warp(MID);
+        uint256 senderBefore = STRANGER.balance;
+        uint256 claimerBefore = USER.balance;
+        vm.prank(STRANGER);
+        escrow.claim(HALF_CLAIMER);
+        require(STRANGER.balance == senderBefore + tip, "the sender must take exactly the tip");
+        require(USER.balance == claimerBefore + amount - tip, "the claimer must take the payout less the tip");
+        require(address(escrow).balance == 0, "the escrow must be empty");
+    }
+
+    /// @dev FUZZ: a tip above the payout is refused at birth for every such pair, not only for the fixed vector.
+    function testFuzzClaimTipAbovePayoutIsRefused(uint256 amount, uint256 tip) public {
+        amount = clamp(amount, 1, 1e24);
+        tip = clamp(tip, amount + 1, amount + 1e24);
+        OrderQuote.Quote memory q = sellQuote(amount, 0, FEE_TO);
+        q.claimTip = tip;
+        vm.deal(address(this), amount);
+        bool fails = !tryCreate(q, commitOf(HALF_LOCKER), amount);
+        require(fails, "a tip above the payout must be rejected at birth");
     }
 
     function testClaimRejectsWrongHalf() public {

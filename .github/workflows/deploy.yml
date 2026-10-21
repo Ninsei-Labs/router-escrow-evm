@@ -47,9 +47,18 @@ on:
 
 permissions:
   contents: read
+  # The called security workflow uploads SARIF; a reusable workflow cannot ask for more than its caller.
+  security-events: write
+  actions: read
 
 jobs:
+  # THE DEPLOYMENT CANNOT START ON A TREE THE ANALYZERS HAVE NOT SEEN. The workflow is the same one that runs on PRs
+  # and main, called here so the testnet lane has its own gate even when the deploy branch is dispatched by hand.
+  security:
+    uses: ./.github/workflows/security.yml
+
   deploy:
+    needs: security
     runs-on: ubuntu-latest
     timeout-minutes: 30
     environment: ${{ inputs.network == 'arbitrum' && 'contracts-mainnet' || 'contracts-testnet' }}

@@ -1,0 +1,114 @@
+name: security
+
+# TWO ANALYZERS, ONE GATE. Slither and Aderyn overlap, but neither contains the other: Aderyn is fast and reads the
+# Foundry tree as source, Slither follows the compiled graph. Both run on every pull request and on main, and the same
+# workflow is called by the deploy job, so a deployment cannot start on a tree the analyzers have not seen.
+#
+# `fail-on: high` on purpose. Informational and low findings stay visible in the report/SARIF without turning every
+# run red; a high finding blocks. The design-level detectors that are always true here (a fixed recipient from signed
+# terms, deadline timestamps, the low-s rule applied by hand) are excluded in slither.config.json, with the reason
+# written in foundry.toml, rather than being ignored one by one at each run.
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+  workflow_call:
+
+permissions:
+  contents: read
+  security-events: write
+  actions: read
+
+jobs:
+  slither:
+    name: Slither
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Install Foundry v1.8.5
+        uses: foundry-rs/foundry-toolchain@v1
+        with:
+          version: v1.8.5
+
+      # THE REPORT IS SARIF, so the findings appear under Security -> Code scanning next to CodeQL. fail-on: high
+      # keeps a PR from merging on a high finding while the informational noise stays a report, not a red build.
+      - name: Run Slither
+        uses: crytic/slither-action@v0.4.2
+        with:
+          target: .
+          fail-on: high
+          sarif: slither.sarif
+          slither-config: slither.config.json
+          slither-args: --compile-force-framework foundry
+
+      # CODE SCANNING NEEDS CODE SECURITY ON A PRIVATE REPOSITORY. Until that is enabled, the upload would fail the
+      # whole job after Slither itself passed; the SARIF is kept as an artifact instead, and the upload starts working
+      # the moment Code Security is on without another change here.
+      - name: Upload the Slither report
+        if: always() && hashFiles('slither.sarif') != ''
+        continue-on-error: true
+        uses: github/codeql-action/upload-sarif@v4
+        with:
+          sarif_file: slither.sarif
+          category: slither
+
+      - name: Keep the Slither SARIF
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: slither-sarif
+          path: slither.sarif
+          if-no-files-found: ignore
+
+  aderyn:
+    name: Aderyn
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      # ADERYN READS THE TREE, so it needs no compiler of its own; Foundry is here because the project layout is Foundry
+      # and a future Aderyn build may compile.
+      - name: Install Foundry v1.8.5
+        uses: foundry-rs/foundry-toolchain@v1
+        with:
+          version: v1.8.5
+
+      # THE CLI IS RUN DIRECTLY, NOT THROUGH THE ACTION. The action deletes its markdown and JSON reports after
+      # reading them, so a red gate left no artifact to inspect. Two runs keep the count and the human report.
+      - name: Install Aderyn
+        run: npm install -g @cyfrin/aderyn@0.6
+
+      - name: Run Aderyn
+        run: |
+          set -eu
+          aderyn . -o aderyn-report.json --skip-update-check
+          aderyn . -o aderyn-report.md --no-snippets --skip-update-check
+
+      - name: Fail on a high Aderyn issue
+        run: |
+          set -eu
+          node -e '
+            const r = JSON.parse(require("node:fs").readFileSync("aderyn-report.json", "utf8"));
+            const high = Number(r.issue_count.high || 0), low = Number(r.issue_count.low || 0);
+            console.log(`Aderyn: ${high} high, ${low} low`);
+            if (high > 0) process.exit(1);
+          '
+
+      # THE REPORT IS AN ARTIFACT EVEN WHEN THE GATE IS RED: a high finding must be readable without rerunning the
+      # analyzer on a laptop, and the markdown names the detector and the line.
+      - name: Keep the Aderyn report
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: aderyn-report
+          path: |
+            aderyn-report.md
+            aderyn-report.json
+          if-no-files-found: ignore

@@ -23,6 +23,9 @@ import {OrderQuote} from "./OrderQuote.sol";
 /// the SAME build would carry two different `extcodehash` values - and the interface policy "one code, one
 /// hash" (a provider may run their own factory of the same code; the client checks the code) would break.
 /// In storage the address does not touch the factory's code, so the code is one value for all deployments.
+// The factory keeps no ETH: every payable entry forwards msg.value to the clone in the same call, and a withdraw
+// function would create a path for money it never holds.
+// aderyn-fp-next-line(contract-locks-ether)
 contract NinseiEscrowFactory {
     /// @notice The order has been created. All fields, so a side can check the order against the chain, not against chat.
     event OrderCreated(
@@ -47,6 +50,9 @@ contract NinseiEscrowFactory {
     /// @notice Only the locker named in the quote may deposit: otherwise one party would send the money while the
     /// `locker` role (the right to refund, the right to mark readiness) went to another.
     error NotLocker();
+    /// @notice The clone init code outgrew the two-byte length prefix. A conditions set this large would not fit the
+    /// runtime prologue at all, and truncating the length would deploy a clone whose tail is cut.
+    error InitCodeTooLarge();
     /// @notice CREATE2 returned the zero address: the salt is already taken, or the init code is unusable.
     error CloneFailed();
     /// @notice THE IMPLEMENTATION HAS NO CODE (issue #114, correction 2). A DELEGATECALL to an address without
@@ -187,6 +193,8 @@ contract NinseiEscrowFactory {
         bytes memory conditions = abi.encode(
             quote, sigR, sigS, sigV, commitHalfLocker, edPointLocker, edViewPointLocker
         );
+        // The proxy prefix is a fixed 45-byte blob.
+        // aderyn-fp-next-line(abi-encode-packed-hash-collision)
         bytes memory proxy = abi.encodePacked(
             hex"363d3d373d3d3d363d73", // the EIP-1167 proxy prologue
             implementation,
@@ -194,9 +202,17 @@ contract NinseiEscrowFactory {
         );
         // runtimeLen is 45 + 832 = 877, which needs more than one byte: the prologue is 11 bytes, hence offset 0x0b.
         uint256 runtimeLen = proxy.length + conditions.length;
+        // THE LENGTH PREFIX IS TWO BYTES. The current set is 877 bytes, but a future condition must fail loudly rather
+        // than be truncated into a clone with a cut tail.
+        if (runtimeLen > type(uint16).max) revert InitCodeTooLarge();
+        // The length prefix and the fixed layout make the concatenation unambiguous; the result is init code, not a
+        // hash of user-chosen parts.
+        // aderyn-fp-next-line(abi-encode-packed-hash-collision)
         return abi.encodePacked(
             hex"3d", // RETURNDATASIZE -> 0 (the future memory destination)
             bytes1(0x61), // PUSH2
+            // Casting to uint16 is safe because `runtimeLen <= type(uint16).max` was checked above.
+            // forge-lint: disable-next-line(unsafe-typecast)
             bytes2(uint16(runtimeLen)),
             hex"80600b3d3981f3", // DUP1 PUSH1 0x0b RETURNDATASIZE CODECOPY DUP2 RETURN
             proxy,

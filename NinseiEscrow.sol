@@ -579,6 +579,8 @@ contract NinseiEscrow {
             quote.registry,
             quote.provider,
             quote.quoteKey,
+            // Casting to uint16 is safe because `quote.feeBps <= MAX_FEE_BPS` was checked above.
+            // forge-lint: disable-next-line(unsafe-typecast)
             uint16(quote.feeBps),
             quote.fee,
             quote.feeRecipient,
@@ -652,6 +654,8 @@ contract NinseiEscrow {
 
     /// @notice Refund the ETH BEFORE `readyBy` WHILE THERE IS NO MARK, OR AFTER `t1`. By presenting your half; anyone
     /// may send the call.
+    // The recipient is the signed locker, not a caller-chosen address.
+    // aderyn-fp-next-line(eth-send-unchecked-address)
     function refund(bytes32 halfLocker) external onlyClone {
         if (claimed || refunded) revert AlreadyClosed();
         if (block.timestamp < _t1() && (block.timestamp >= _readyBy() || ready)) revert TooEarly();
@@ -696,6 +700,8 @@ contract NinseiEscrow {
     }
 
     /// @notice Take ETH that arrived at the escrow BEYOND the usual paths. Only after closing, and always to `locker`.
+    // The recipient is the signed locker, not a caller-chosen address.
+    // aderyn-fp-next-line(eth-send-unchecked-address)
     function rescueStrayEth() external onlyClone {
         if (!claimed && !refunded) revert NotClosed();
         uint256 balance = address(this).balance;
