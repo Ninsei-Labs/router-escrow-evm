@@ -35,12 +35,12 @@ two halves the sides assemble the key to the shared address (`.hermes/docs/27-ha
 |---|---|---|---|
 | `fund()` (`:238-244`) | only the `locker`, exactly `amount + fee` | once and **only while the order is open** | the order is funded; it emits no event |
 | `markReady()` (`:249-261`) | only the `locker` | on a funded order, only before `readyBy`, once | the "I see the XMR" flag: without it `claim` is forbidden |
-| `claim(halfClaimer)` (`:263-292`) | anyone, with the claimer's half | with `ready`, before `t1` | `amount` goes to the `claimer`, `fee` to the fee recipient, and the half is published (`HalfRevealed`) |
+| `claim(halfClaimer)` (`:263-292`) | anyone, with the claimer's half | with `ready`, before `t1` | the payout goes to the `claimer` less the signed `claimTip`, which goes to the sender when it is not the claimer; `fee` to the fee recipient, and the half is published (`HalfRevealed`) |
 | `refund(halfLocker)` (`:294-325`) | anyone, **with the depositor's half** | from `t1` | `amount + fee` are returned to the `locker`, the half is published (`HalfRevealed`) |
 | `rescueStrayEth()` (`:327-362`) | anyone | **only after the order is closed** | ETH that arrived outside the usual paths goes to the `locker`; it does NOT touch the fee |
 | `rescueToken(address)` (`:364-395`) | anyone | **only after the order is closed** | the same for an ERC-20, the recipient is also the `locker` |
 | `status()` (`:406-408`) | all | always | funded, claimed, refunded, balance - in one call |
-| `termsHash()` (`:397-404`) | all | always | one conditions identifier for both sides, together with `fee` and the recipient |
+| `termsHash()` (`:397-404`) | all | always | one conditions identifier for both sides, together with `fee`, the recipient and `claimTip` |
 
 The roles are symmetric: in a buy the user deposits XMR and the maker takes it; in a sell it is the other way
 round. The contract does not know about this: there is a `locker` (deposited) and a `claimer` (took by half).

@@ -173,7 +173,7 @@ contract NinseiEscrowFactory {
     ///      `3d 61<len> 80 60 0b 3d 39 81 f3` (RETURNDATASIZE/PUSH2 len/DUP1/PUSH1 0x0b/RETURNDATASIZE/CODECOPY/DUP2/RETURN);
     ///   2. the 45-byte EIP-1167 minimal proxy `363d3d373d3d3d363d73<impl>5af43d82803e903d91602b57fd5bf3`;
     ///   3. the conditions: `abi.encode(quote, sigR, sigS, sigV, commitHalfLocker, edPointLocker, edViewPointLocker)`.
-    /// The clone's runtime is thus `proxy || conditions` (45 + 800 = 845 bytes), and the escrow reads a condition
+    /// The clone's runtime is thus `proxy || conditions` (45 + 832 = 877 bytes), and the escrow reads a condition
     /// as a 32-byte word copied from its own code - never from storage.
     function _cloneInitCode(
         OrderQuote.Quote calldata quote,
@@ -192,7 +192,7 @@ contract NinseiEscrowFactory {
             implementation,
             hex"5af43d82803e903d91602b57fd5bf3" // the EIP-1167 proxy epilogue
         );
-        // runtimeLen is 45 + 800 = 845, which needs more than one byte: the prologue is 11 bytes, hence offset 0x0b.
+        // runtimeLen is 45 + 832 = 877, which needs more than one byte: the prologue is 11 bytes, hence offset 0x0b.
         uint256 runtimeLen = proxy.length + conditions.length;
         return abi.encodePacked(
             hex"3d", // RETURNDATASIZE -> 0 (the future memory destination)

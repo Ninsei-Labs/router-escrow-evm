@@ -371,19 +371,20 @@ contract NinseiEscrowTest {
             feeRecipient: 0xCcCCccccCCCCcCCCCCCcCcCccCcCCCcCcccccccC,
             validUntil: 1758000000,
             nonce: 123456789,
-            xmrAmount: 500000000000
+            xmrAmount: 500000000000,
+            claimTip: 0
         });
         address vectorFactory = 0x1111111111111111111111111111111111111111;
-        // RECOMPUTED WHEN xmrAmount JOINED THE SIGNED SET (#110 step 3, quote format v8): the field set changed, so the
-        // digest changed - the vector was recomputed with viem rather than "supposed to stay the same".
-        bytes32 want = 0x5481722c74da97c104631499c6b0f6980a8ea5be25e0977f05919edd9f6a911c;
+        // RECOMPUTED WHEN claimTip JOINED THE SIGNED SET (#18): the field set changed, so the digest changed - the vector
+        // was recomputed with viem rather than "supposed to stay the same".
+        bytes32 want = 0x7ec87cc2bd8f274c806b999e269b2da4b5bcbbd093e6b6789fe6a28bde780ad8;
         bytes32 got = OrderQuote.digest(q, vectorFactory, 421614);
         require(got == want, "the contract digest must match the viem-computed vector");
 
         // A signature from ANOTHER library (viem) must recover to the wallet address.
-        bytes32 r = 0x0e690125315e6cd84d72f38679b01af01f2641e9e49abd204799b33f4116763a;
-        bytes32 s = 0x69d7cc30cd7a5819b943e0442a2fc0e8da5b85927dc6ad9079d06edb8119e45d;
-        uint8 v = 27;
+        bytes32 r = 0xdfa0033b9555981ef615a1030ed9fe95225e9b73a27ce5f7fd62308f5d88fb58;
+        bytes32 s = 0x0002f4f098b0774609922d760a0d2e0195257b6c9c1a6ce538cd607edc7c49e5;
+        uint8 v = 28;
         require(
             OrderQuote.recover(q, vectorFactory, 421614, r, s, v) == 0x70997970C51812dc3A010C7d01b50e0d17dc79C8,
             "the vector signature must recover to the wallet address"
@@ -695,6 +696,61 @@ contract NinseiEscrowTest {
         require(address(escrow).balance == 0, "escrow must be empty after claim");
         require(escrow.revealedHalf() == HALF_CLAIMER, "the claimer half must be revealed");
         require(escrow.revealedByClaimer(), "revealed by claimer");
+    }
+
+    /// @dev THE TIP IS PAID OUT OF THE PAYOUT, IN THE SAME CLAIM (#18). A sender that is not the claimer takes the
+    /// tip; the claimer receives the rest. Nothing is handed out before the claim succeeds, so the gift cannot be farmed.
+    function testClaimTipGoesToSenderAndClaimerKeepsTheRest() public {
+        OrderQuote.Quote memory q = sellQuote(AMOUNT, 0, FEE_TO);
+        q.claimTip = 0.01 ether;
+        vm.deal(address(this), AMOUNT);
+        NinseiEscrow escrow = createWith(q, commitOf(HALF_LOCKER), AMOUNT);
+        vm.prank(providerAddr());
+        escrow.markReady();
+        vm.warp(MID);
+        uint256 senderBefore = STRANGER.balance;
+        uint256 claimerBefore = USER.balance;
+        vm.prank(STRANGER);
+        escrow.claim(HALF_CLAIMER);
+        require(STRANGER.balance == senderBefore + q.claimTip, "the sender must receive the tip");
+        require(USER.balance == claimerBefore + AMOUNT - q.claimTip, "the claimer must receive the payout less the tip");
+        require(address(escrow).balance == 0, "escrow must be empty after claim");
+    }
+
+    /// @dev A CLAIMER THAT SENDS THE CLAIM KEEPS THE WHOLE PAYOUT: the tip is for a third-party sender only.
+    function testClaimTipIsNotTakenFromTheClaimer() public {
+        OrderQuote.Quote memory q = sellQuote(AMOUNT, 0, FEE_TO);
+        q.claimTip = 0.01 ether;
+        vm.deal(address(this), AMOUNT);
+        NinseiEscrow escrow = createWith(q, commitOf(HALF_LOCKER), AMOUNT);
+        vm.prank(providerAddr());
+        escrow.markReady();
+        vm.warp(MID);
+        uint256 before = USER.balance;
+        vm.prank(USER);
+        escrow.claim(HALF_CLAIMER);
+        require(USER.balance == before + AMOUNT, "a claimer that sends the claim keeps the whole payout");
+    }
+
+    /// @dev A TIP ABOVE THE PAYOUT IS REFUSED AT BIRTH, not at claim time when the seller can no longer choose.
+    function testClaimTipAboveThePayoutIsRefused() public {
+        OrderQuote.Quote memory q = sellQuote(AMOUNT, 0, FEE_TO);
+        q.claimTip = AMOUNT + 1;
+        vm.deal(address(this), AMOUNT);
+        bool fails = !tryCreate(q, commitOf(HALF_LOCKER), AMOUNT);
+        require(fails, "a tip above the payout must be rejected");
+    }
+
+    /// @dev THE TIP IS INSIDE THE SIGNED SET: one wei apart gives another digest.
+    function testClaimTipIsBoundIntoTheDigest() public {
+        OrderQuote.Quote memory q1 = sellQuote(AMOUNT, 0, FEE_TO);
+        // A memory struct assignment is a reference, so the second quote is built fresh and then given the same salt.
+        OrderQuote.Quote memory q2 = sellQuote(AMOUNT, 0, FEE_TO);
+        q2.salt = q1.salt;
+        q2.claimTip = q1.claimTip + 1;
+        bytes32 d1 = OrderQuote.digest(q1, address(this), block.chainid);
+        bytes32 d2 = OrderQuote.digest(q2, address(this), block.chainid);
+        require(d1 != d2, "claimTip is inside the signed set: a change must change the digest");
     }
 
     function testClaimRejectsWrongHalf() public {
@@ -1282,7 +1338,8 @@ contract NinseiEscrowTest {
                 address(vault),
                 uint16(FEE_BPS),
                 fee,
-                FEE_TO
+                FEE_TO,
+                uint256(0)
             )
         );
         bytes32 otherRegistry = keccak256(
@@ -1302,7 +1359,8 @@ contract NinseiEscrowTest {
                 STRANGER,
                 uint16(FEE_BPS),
                 fee,
-                FEE_TO
+                FEE_TO,
+                uint256(0)
             )
         );
         bytes32 otherRate = keccak256(
@@ -1323,7 +1381,8 @@ contract NinseiEscrowTest {
                 address(vault),
                 uint16(FEE_BPS + 1),
                 fee,
-                FEE_TO
+                FEE_TO,
+                uint256(0)
             )
         );
         bytes32 otherRecipient = keccak256(
@@ -1344,7 +1403,8 @@ contract NinseiEscrowTest {
                 address(vault),
                 uint16(FEE_BPS),
                 fee,
-                STRANGER
+                STRANGER,
+                uint256(0)
             )
         );
 
@@ -1376,7 +1436,8 @@ contract NinseiEscrowTest {
                 address(vault),
                 uint16(0),
                 uint256(0),
-                FEE_TO
+                FEE_TO,
+                uint256(0)
             )
         );
         bytes32 other = keccak256(
@@ -1397,7 +1458,8 @@ contract NinseiEscrowTest {
                 address(vault),
                 uint16(0),
                 uint256(0),
-                FEE_TO
+                FEE_TO,
+                uint256(0)
             )
         );
         require(own != other, "the encoding must react to the view point");
@@ -1735,7 +1797,8 @@ contract NinseiEscrowTest {
                 address(otherVault),
                 uint16(0),
                 uint256(0),
-                FEE_TO
+                FEE_TO,
+                uint256(0)
             )
         );
         require(escrow.termsHash() == expected, "cashier must be inside termsHash");
@@ -2055,7 +2118,7 @@ contract NinseiEscrowTest {
         address clone =
             factory.createOrderAndFund{value: AMOUNT}(q, r, s, v, commitOf(HALF_LOCKER), PT_LOCKER, PT_VIEW_LOCKER);
         bytes memory code = clone.code;
-        require(code.length == 845, "a clone must be 45 proxy bytes plus 25 condition words");
+        require(code.length == 877, "a clone must be 45 proxy bytes plus 26 condition words");
         require(
             code[0] == 0x36 && code[1] == 0x3d && code[2] == 0x3d && code[3] == 0x37 && code[4] == 0x3d
                 && code[5] == 0x3d && code[6] == 0x3d && code[7] == 0x36 && code[8] == 0x3d && code[9] == 0x73,
