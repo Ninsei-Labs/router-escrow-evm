@@ -1,0 +1,120 @@
+name: deep fuzz
+
+# RUN BY HAND, NEVER ON A PUSH. A property campaign is minutes long and its value is in the properties, not in
+# the clock: the normal suite already runs the same properties with Foundry's invariant engine and a short
+# campaign. Run this before a release, after a money-path change, or when a finding needs a longer search.
+on:
+  workflow_dispatch:
+    inputs:
+      tool:
+        description: "Which fuzzer to run"
+        type: choice
+        options: [both, medusa, echidna]
+        default: both
+      seconds:
+        description: "Campaign length per fuzzer, in seconds"
+        type: string
+        default: "300"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: deep-fuzz-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  medusa:
+    if: ${{ inputs.tool == 'both' || inputs.tool == 'medusa' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v5
+
+      # PINNED, NOT NIGHTLY. A security gate has to mean the same thing tomorrow as it meant when the finding
+      # was fixed; a nightly toolchain can change compilation, cheatcode behaviour or output without a commit.
+      - uses: foundry-rs/foundry-toolchain@v1
+        with:
+          version: v1.8.5
+
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+
+      # Medusa compiles through crytic-compile; solc-select makes the compiler version explicit instead of
+      # whatever the runner happens to have.
+      - name: Install the compiler bridge
+        run: |
+          python -m pip install --disable-pip-version-check crytic-compile solc-select
+          solc-select install 0.8.24
+          solc-select use 0.8.24
+
+      - name: Install Medusa
+        run: |
+          set -eu
+          curl -sSL -o medusa.tar.gz https://github.com/crytic/medusa/releases/download/v1.5.1/medusa-linux-x64.tar.gz
+          tar xzf medusa.tar.gz
+          sudo install -m 0755 medusa /usr/local/bin/medusa
+          medusa --version
+
+      - name: Run Medusa
+        run: |
+          set -o pipefail
+          medusa fuzz --config medusa.json --timeout "${{ inputs.seconds }}" 2>&1 | tee medusa-report.txt
+
+      - name: Keep the corpus and the report
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: medusa-report
+          path: |
+            medusa-report.txt
+            medusa-corpus/
+          if-no-files-found: ignore
+          retention-days: 14
+
+  echidna:
+    if: ${{ inputs.tool == 'both' || inputs.tool == 'echidna' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: foundry-rs/foundry-toolchain@v1
+        with:
+          version: v1.8.5
+
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+
+      - name: Install the compiler bridge
+        run: |
+          python -m pip install --disable-pip-version-check crytic-compile solc-select
+          solc-select install 0.8.24
+          solc-select use 0.8.24
+
+      - name: Install Echidna
+        run: |
+          set -eu
+          curl -sSL -o echidna.tar.gz https://github.com/crytic/echidna/releases/download/v2.3.3/echidna-2.3.3-x86_64-linux.tar.gz
+          tar xzf echidna.tar.gz
+          sudo install -m 0755 echidna /usr/local/bin/echidna
+          echidna --version
+
+      - name: Run Echidna
+        run: |
+          set -o pipefail
+          echidna test/fuzz/EscrowFuzzHarness.sol --contract EscrowFuzzHarness --config echidna.yaml --timeout "${{ inputs.seconds }}" 2>&1 | tee echidna-report.txt
+
+      - name: Keep the coverage and the report
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: echidna-report
+          path: |
+            echidna-report.txt
+            coverage/
+            corpus/
+          if-no-files-found: ignore
+          retention-days: 14

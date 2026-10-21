@@ -194,10 +194,31 @@ Now `fund` rejects a closed order (`:208`), and the state check comes before the
 ## Tests
 
 ```bash
-forge test --root mvp/contracts      # 110 tests
+forge test --root mvp/contracts      # 118 tests: the unit suite plus a short invariant campaign
 npm run test:contracts               # the same via npm
 npm test                             # will run this too, if forge is in PATH
 ```
+
+### Deep fuzzing: a manual workflow, not a gate
+
+`test/fuzz/EscrowFuzzHarness.sol` is the state machine: one funded BUY order, the provider as the claimer, and
+the real factory, clone and cashier behind it. It exposes `markReady`, `claim`, `refund`, `decline` and the
+stray-ETH rescue as actions, and checks seven properties: outcomes are exclusive, a closed order is empty, the
+tip fits the payout, ETH is conserved, the fee is credited only on a claim, the provider is paid once, and a
+refund makes the locker whole. The same contract is driven by Foundry's invariant engine in every `forge test`
+(32 runs, depth 32) and by Echidna and Medusa in the manual **deep fuzz** workflow.
+
+```bash
+# local Echidna
+echidna test/fuzz/EscrowFuzzHarness.sol --contract EscrowFuzzHarness --config echidna.yaml --timeout 300
+# local Medusa
+medusa fuzz --config medusa.json --timeout 300
+```
+
+Actions → **deep fuzz** → Run workflow, with `tool` (`both`, `medusa` or `echidna`) and campaign seconds. The
+workflow is manual on purpose: a long campaign is slow and belongs before a release or after a money-path change,
+not in the queue of every pull request. Reports and corpora are uploaded as artifacts.
+
 
 What is covered: the order conditions (a zero commitment, zero points including the view point,
 `claimer == locker`, a zero amount, coinciding and swapped deadlines - all rejected), the exact deposit amount,

@@ -71,3 +71,10 @@ exclude_lints = [
 
 [fuzz]
 runs = 512
+
+# A SHORT CAMPAIGN IN THE NORMAL SUITE. The same harness runs for minutes in the manual deep-fuzz workflow;
+# here it must stay cheap enough for every push.
+[invariant]
+runs = 32
+depth = 32
+fail_on_revert = false
