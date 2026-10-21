@@ -78,7 +78,7 @@ interface IFeeVault {
 /// would reach the condition reader with `address(this)` being the implementation itself - and `_word` would
 /// return bytes of its own runtime tail. `onlyClone` closes that door: every external entry point requires the
 /// running contract to be a clone of the exact expected size, and the implementation (a full contract, never
-/// 845 bytes) is rejected by construction. Reading conditions through `code` is exactly why this guard is needed.
+/// 877 bytes) is rejected by construction. Reading conditions through `code` is exactly why this guard is needed.
 contract NinseiEscrow {
     /// @notice The commitments did not match the presented half.
     error BadHalf();
@@ -166,7 +166,7 @@ contract NinseiEscrow {
     uint256 private constant CLONE_PROXY_SIZE = 45;
     /// @notice How many 32-byte words of conditions the factory appends: 19 (the quote) + 3 (the signature)
     /// + 3 (the depositor's fields).
-    uint256 private constant CONDITION_WORDS = 25;
+    uint256 private constant CONDITION_WORDS = 26;
     /// @notice The exact runtime size of a clone. `onlyClone` compares against it, so a running contract whose
     /// code is not a clone of this exact shape (first of all, the implementation itself) is refused.
     uint256 private constant CLONE_CODE_SIZE = CLONE_PROXY_SIZE + CONDITION_WORDS * 32;
@@ -193,12 +193,15 @@ contract NinseiEscrow {
     uint256 private constant W_VALID_UNTIL = 16;
     uint256 private constant W_NONCE = 17;
     uint256 private constant W_XMR_AMOUNT = 18;
-    uint256 private constant W_SIG_R = 19;
-    uint256 private constant W_SIG_S = 20;
-    uint256 private constant W_SIG_V = 21;
-    uint256 private constant W_COMMIT_HALF_LOCKER = 22;
-    uint256 private constant W_ED_POINT_LOCKER = 23;
-    uint256 private constant W_ED_VIEW_POINT_LOCKER = 24;
+    /// @dev The signed claim tip (#18) sits after `xmrAmount`, so it takes word 19 and the signature and the locker's
+    /// fields move one word up. The order here is the order of `abi.encode(quote, sigR, sigS, sigV, ...)`.
+    uint256 private constant W_CLAIM_TIP = 19;
+    uint256 private constant W_SIG_R = 20;
+    uint256 private constant W_SIG_S = 21;
+    uint256 private constant W_SIG_V = 22;
+    uint256 private constant W_COMMIT_HALF_LOCKER = 23;
+    uint256 private constant W_ED_POINT_LOCKER = 24;
+    uint256 private constant W_ED_VIEW_POINT_LOCKER = 25;
 
     /// @notice Sealed at birth: `initialize` ran (or is running) on this clone and the conditions are final.
     /// @dev It is the ONLY thing written at birth besides `funded`; the conditions themselves are never written.
@@ -239,7 +242,8 @@ contract NinseiEscrow {
         address quoteKey,
         uint16 feeBps,
         uint256 fee,
-        address feeRecipient
+        address feeRecipient,
+        uint256 claimTip
     );
     /// @notice A readiness mark: from this moment a claim is allowed.
     event Ready(address indexed by);
@@ -337,6 +341,10 @@ contract NinseiEscrow {
 
     function _nonce() private view returns (uint256) {
         return uint256(_word(W_NONCE));
+    }
+
+    function _claimTip() private view returns (uint256) {
+        return uint256(_word(W_CLAIM_TIP));
     }
 
     function _commitHalfLocker() private view returns (bytes32) {
@@ -450,6 +458,11 @@ contract NinseiEscrow {
         return _fee();
     }
 
+    /// @notice The tip paid to whoever sends `claim`, out of the payout, in the same transaction (#18).
+    function claimTip() external view onlyClone returns (uint256) {
+        return _claimTip();
+    }
+
     /// @notice WHO PAYS THE FEE DEPENDS ON THE DIRECTION, and that is fixed at birth.
     function feeOnTop() external view onlyClone returns (bool) {
         return _feeOnTop();
@@ -482,6 +495,7 @@ contract NinseiEscrow {
         q.validUntil = _validUntil();
         q.nonce = _nonce();
         q.xmrAmount = uint256(_word(W_XMR_AMOUNT));
+        q.claimTip = _claimTip();
     }
 
     /// @notice THE BIRTH OF AN ORDER. Called exactly once, by the factory, in the SAME transaction that created
@@ -539,6 +553,11 @@ contract NinseiEscrow {
         if (quote.feeBps > MAX_FEE_BPS) revert FeeTooHigh(quote.feeBps);
         if (quote.fee != quote.amount * quote.feeBps / 10000) revert BadFee();
         if (quote.feeBps != 0 && quote.feeRecipient == address(0)) revert BadFee();
+        // 6b) THE CLAIM TIP COMES OUT OF THE PAYOUT (#18). A tip above it would turn the claim into a transfer the
+        //     escrow cannot make, and the seller would learn that at claim time. The payout is the same figure
+        //     `claim` uses: `amount` on a buy, `amount - fee` on a sell.
+        uint256 payoutAtBirth = quote.claimer == quote.provider ? quote.amount : quote.amount - quote.fee;
+        if (quote.claimTip > payoutAtBirth) revert BadTerms();
         // 7) WHO PAYS. The provider takes the ETH - a buy (fee on top); the provider deposits the ETH - a sell
         //    (the fee is deduced from the payout). The provider on neither side - a refusal.
         bool providerTakesEth = (quote.claimer == quote.provider);
@@ -562,7 +581,8 @@ contract NinseiEscrow {
             quote.quoteKey,
             uint16(quote.feeBps),
             quote.fee,
-            quote.feeRecipient
+            quote.feeRecipient,
+            quote.claimTip
         );
 
         // THE DEPOSIT HAPPENS HERE AND ONLY HERE, like in the former constructor: creation and deposit are one
@@ -610,6 +630,15 @@ contract NinseiEscrow {
         // buy (feeOnTop):  the escrow holds `amount + fee`, the claimer receives `amount`.
         // sell (!feeOnTop): the escrow holds `amount`, the claimer receives `amount - fee`.
         uint256 payout = _feeOnTop() ? _amount() : _amount() - _fee();
+        // THE TIP IS PAID ONLY WHEN THE CLAIM SUCCEEDS, AND ONLY TO A SENDER THAT IS NOT THE CLAIMER (#18). A claimer
+        // who sends the transaction keeps the whole payout; a relayer takes the tip and the claimer receives the rest.
+        // No sender is bound: front-running moves the tip, never the payout.
+        uint256 tip = _claimTip();
+        if (tip != 0 && msg.sender != _claimer()) {
+            payout -= tip;
+            (bool okTip,) = msg.sender.call{value: tip}("");
+            if (!okTip) revert TransferFailed();
+        }
         (bool okClaimer,) = _claimer().call{value: payout}("");
         if (!okClaimer) revert TransferFailed();
 
@@ -722,7 +751,8 @@ contract NinseiEscrow {
                 _cashier(),
                 _feeBps(),
                 _fee(),
-                _feeRecipient()
+                _feeRecipient(),
+                _claimTip()
             )
         );
     }

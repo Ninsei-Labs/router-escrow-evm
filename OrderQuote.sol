@@ -50,6 +50,10 @@ library OrderQuote {
         /// order (#110 step 3). It is bound exactly like the asset amount above and, at order birth, the chain verifies
         /// it as part of the same digest - so the provider's signature covers the XMR the customer is shown.
         uint256 xmrAmount;
+        /// @notice The tip the escrow pays to WHOEVER SENDS `claim`, out of the payout and in the same transaction
+        /// (#18). Zero keeps the former behaviour. It is part of the signed set, so a provider cannot raise it after
+        /// the taker has seen the quote.
+        uint256 claimTip;
     }
 
     /// @dev The EIP-712 domain type. This is PROTOCOL: it must match the type in the node's spec byte for byte.
@@ -59,7 +63,8 @@ library OrderQuote {
     bytes32 internal constant ORDER_QUOTE_TYPEHASH = keccak256(
         "OrderQuote(address provider,address quoteKey,address registry,address cashier,address locker,address claimer,"
         "uint256 amount,uint64 readyBy,uint64 t1,bytes32 salt,bytes32 commitHalfClaimer,bytes32 edPointClaimer,"
-        "uint256 chainId,uint256 feeBps,uint256 fee,address feeRecipient,uint64 validUntil,uint256 nonce,uint256 xmrAmount)"
+        "uint256 chainId,uint256 feeBps,uint256 fee,address feeRecipient,uint64 validUntil,uint256 nonce,uint256 xmrAmount,"
+        "uint256 claimTip)"
     );
     /// @dev The domain name and version are part of the quote protocol v6.
     string internal constant DOMAIN_NAME = "NinseiEscrowFactory";
@@ -107,7 +112,8 @@ library OrderQuote {
                 quote.feeRecipient,
                 quote.validUntil,
                 quote.nonce,
-                quote.xmrAmount
+                quote.xmrAmount,
+                quote.claimTip
             )
         );
     }
