@@ -190,6 +190,34 @@ jobs:
       - name: Build
         run: forge build
 
+      # THE TOKEN IS CHECKED BEFORE THE FIRST TRANSACTION. A token that cannot push would otherwise fail only when
+      # the manifest PR is opened, after the contracts are already on chain. Without a token the fallback
+      # `github.token` is used, which opens the PR but does not trigger its checks; that is a warning, not a stop.
+      - name: Check the manifest token before spending gas
+        env:
+          TOKEN: ${{ secrets.DEPLOY_PR_TOKEN }}
+        run: |
+          set -eu
+          if [ -z "$TOKEN" ]; then
+            echo "::warning::DEPLOY_PR_TOKEN is not set; the manifest PR will use github.token and its checks will not run"
+            exit 0
+          fi
+          code=$(curl -sS -o "$RUNNER_TEMP/repository.json" -w '%{http_code}' \
+            -H "Authorization: Bearer $TOKEN" -H "Accept: application/vnd.github+json" \
+            "https://api.github.com/repos/${{ github.repository }}")
+          if [ "$code" != "200" ]; then
+            echo "::error::DEPLOY_PR_TOKEN cannot read ${{ github.repository }} (HTTP $code)"
+            exit 1
+          fi
+          node -e '
+            const repo = require(process.argv[1]);
+            if (!repo.permissions || !repo.permissions.push) {
+              console.error("DEPLOY_PR_TOKEN has no write access to the repository");
+              process.exit(1);
+            }
+            console.log("DEPLOY_PR_TOKEN can push");
+          ' "$RUNNER_TEMP/repository.json"
+
       # THE KEY IS PASSED THROUGH THE ENVIRONMENT, NOT THE COMMAND LINE, and the shell never echoes it: a key in
       # `ps` or in a trace is a leaked key. `--private-key` reads the variable at run time.
       - name: Deploy
