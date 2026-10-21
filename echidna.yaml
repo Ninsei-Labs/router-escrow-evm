@@ -4,7 +4,9 @@ testMode: property
 prefix: echidna_
 coverage: true
 seqLen: 100
-testLimit: 50000
+# THE TIMEOUT IS THE BOUND, NOT THE TEST COUNT. 50000 calls were reached in about 30 seconds on this harness, so a
+# longer campaign stopped before its clock. Echidna treats 0 as "run no tests", not "unlimited", hence the large cap.
+testLimit: 1000000000
 timeout: 300
 shrinkLimit: 5000
 # The harness funds one order and then warps itself into the claim or refund window; the fuzzer only picks calls.
