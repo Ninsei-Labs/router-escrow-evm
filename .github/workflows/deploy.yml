@@ -299,7 +299,6 @@ jobs:
           commit-message: "deploy: record ${{ needs.prepare.outputs.network }} addresses from ${{ github.event.release.tag_name }}"
           title: "deploy: record ${{ needs.prepare.outputs.network }} addresses from ${{ github.event.release.tag_name }}"
           body-path: deployment-addresses.md
-          labels: deployment
           delete-branch: false
 
       - name: Keep the addresses
