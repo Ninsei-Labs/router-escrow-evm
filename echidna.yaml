@@ -1,0 +1,11 @@
+# Echidna runs the harness as a state machine. This file is for the MANUAL deep-fuzz workflow only; the normal
+# `forge test` uses the same properties with Foundry's own invariant engine.
+testMode: property
+prefix: echidna_
+coverage: true
+seqLen: 100
+testLimit: 50000
+timeout: 300
+shrinkLimit: 5000
+# The harness funds one order and then warps itself into the claim or refund window; the fuzzer only picks calls.
+balanceContract: 100000000000000000000

@@ -1,0 +1,51 @@
+// SPDX-License-Identifier: MIT
+pragma solidity ^0.8.24;
+
+import {EscrowFuzzHarness} from "./fuzz/EscrowFuzzHarness.sol";
+
+/// @title EscrowInvariant - the same harness, run by Foundry on every `forge test`
+/// @dev The deep fuzzers (Echidna, Medusa) drive the identical contract from the manual workflow. This test
+/// keeps a short campaign in the normal suite so a broken property is caught before someone remembers to run
+/// the manual workflow.
+contract EscrowInvariantTest {
+    EscrowFuzzHarness private harness;
+
+    function setUp() public {
+        harness = new EscrowFuzzHarness();
+    }
+
+    /// @dev Foundry's invariant engine asks the test for its targets; the harness is the only contract whose
+    /// actions are meant to be fuzzed.
+    function targetContracts() public view returns (address[] memory targets) {
+        targets = new address[](1);
+        targets[0] = address(harness);
+    }
+
+    function invariant_outcomes_are_exclusive() public view {
+        require(harness.echidna_outcomes_are_exclusive(), "claimed and refunded at once");
+    }
+
+    function invariant_closed_order_is_empty() public view {
+        require(harness.echidna_closed_order_is_empty(), "a closed order kept ETH");
+    }
+
+    function invariant_tip_fits_the_payout() public view {
+        require(harness.echidna_tip_fits_the_payout(), "tip above the payout");
+    }
+
+    function invariant_eth_is_conserved() public view {
+        require(harness.echidna_eth_is_conserved(), "ETH created or destroyed");
+    }
+
+    function invariant_fee_only_after_claim() public view {
+        require(harness.echidna_fee_only_after_claim(), "fee credited without a claim");
+    }
+
+    function invariant_provider_paid_once() public view {
+        require(harness.echidna_provider_paid_once(), "provider paid more than once");
+    }
+
+    function invariant_locker_made_whole() public view {
+        require(harness.echidna_locker_made_whole(), "refund did not return the deposit");
+    }
+}
