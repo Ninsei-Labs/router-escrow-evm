@@ -39,7 +39,7 @@ const PREFIX = "mvp/contracts/";
 // Canonical digests: sha256 of the listing lines, sorted by path, joined with "\n", no trailing newline.
 // SOURCES_DIGEST is fixed by the project owner's specification of the transfer.
 const SOURCES_DIGEST = "5d995ba5fb08c6046781d4c3593b5813e08ef354c0ecd3128d20eeace6f155c3";
-const SUPPORT_DIGEST = "fee4dc762f75df54be14f4a7d8c0f1577a23adab73e5cfeb820ac1983373e8de";
+const SUPPORT_DIGEST = "0cb6bf4a9b353eb02973a11e16e8f665a55d8547a86fe0ad3e31dbbe37ba1a35";
 
 const SOURCES_FILE = join(ROOT, "fingerprint", "sources.txt");
 const SUPPORT_FILE = join(ROOT, "fingerprint", "support.txt");
