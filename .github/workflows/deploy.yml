@@ -1,22 +1,29 @@
 name: deploy
 
-# CONTRACTS ARE DEPLOYED BY A PERSON, FROM A RUNNER, ON PURPOSE.
+# TWO WAYS IN, ONE GATE.
 #
-# There is no tag trigger and no push trigger. A deployment is a manual run with a typed confirmation, a GitHub
-# Environment that can require reviewers, and a dry run unless `broadcast` is explicitly true. The factory and the
-# escrow have no owner, so a deployment cannot be undone: the run is the last place a human can stop it.
+#   - `workflow_dispatch`: a manual run. `broadcast` must be true explicitly and the typed confirmation must name
+#     the network. This is the path for a dry run and for a hand-driven deployment.
+#   - `release: published`: a tag whose name starts with `contracts-testnet-` deploys to Arbitrum Sepolia, and
+#     `contracts-mainnet-` deploys to Arbitrum One. The tag must point at a commit that is already on `main`.
+#
+# A RELEASE IS NOT A BYPASS. The GitHub Environment still needs its required reviewers, and the same `security`
+# workflow runs first. The factory and the escrow have no owner, so a deployment cannot be undone: the environment
+# approval is the last place a human can stop it.
+#
+# After a release deployment the addresses are written to `deployments/<chainId>.json` and opened as a pull request,
+# never pushed straight to `main`. The manifest is the single source of truth for the node and the clients.
 #
 # WHAT THE RUNNER NEEDS (repository or environment secrets, never committed):
 #   ARBITRUM_SEPOLIA_RPC_URL, ARBITRUM_RPC_URL   - the chain endpoints
 #   DEPLOYER_PRIVATE_KEY                        - a deployer key with gas only, never a user's key
 #   ARBISCAN_API_KEY                            - source verification after a broadcast
+#   DEPLOY_PR_TOKEN                             - optional; a token that can open pull requests. Without it the
+#                                                 fallback `github.token` still opens the PR, but GitHub does not run
+#                                                 workflows for events created with that token.
 #
 # A MAINNET RUN USES THE `contracts-mainnet` ENVIRONMENT: add required reviewers there before the first real run, so
-# a deployment waits for a person even after the button is pressed. The testnet environment is `contracts-testnet`.
-#
-# The addresses are printed in the run summary and attached as an artifact named like the network. They are NOT
-# committed here: the frontend and the node take them from their own configuration, and a silent rewrite of an
-# address is exactly the kind of change that must be reviewed.
+# a deployment waits for a person even after the release is published. The testnet environment is `contracts-testnet`.
 
 on:
   workflow_dispatch:
@@ -44,6 +51,8 @@ on:
         required: true
         default: ""
         type: string
+  release:
+    types: [published]
 
 permissions:
   contents: read
@@ -52,21 +61,97 @@ permissions:
   actions: read
 
 jobs:
+  # THE DECISION IS MADE ONCE, BEFORE ANY JOB THAT CAN SPEND MONEY. A release with any other tag is a no-op, and a
+  # tag that is not on `main` is refused instead of deploying a commit no check has seen.
+  prepare:
+    name: Resolve the deployment
+    runs-on: ubuntu-latest
+    outputs:
+      run: ${{ steps.decide.outputs.run }}
+      network: ${{ steps.decide.outputs.network }}
+      environment: ${{ steps.decide.outputs.environment }}
+      registry: ${{ steps.decide.outputs.registry }}
+      broadcast: ${{ steps.decide.outputs.broadcast }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - name: Decide what this event deploys
+        id: decide
+        env:
+          EVENT: ${{ github.event_name }}
+          TAG: ${{ github.event.release.tag_name }}
+          INPUT_NETWORK: ${{ inputs.network }}
+          INPUT_REGISTRY: ${{ inputs.registry }}
+          INPUT_BROADCAST: ${{ inputs.broadcast }}
+        run: |
+          set -eu
+          if [ "$EVENT" = "release" ]; then
+            case "$TAG" in
+              contracts-testnet-*)
+                network=arbitrum-sepolia
+                environment=contracts-testnet
+                ;;
+              contracts-mainnet-*)
+                network=arbitrum
+                environment=contracts-mainnet
+                ;;
+              *)
+                echo "release $TAG is not a contracts release: nothing to deploy"
+                echo "run=false" >> "$GITHUB_OUTPUT"
+                exit 0
+                ;;
+            esac
+            git fetch --no-tags origin main
+            if ! git merge-base --is-ancestor "$GITHUB_SHA" origin/main; then
+              echo "::error::tag $TAG points at $GITHUB_SHA, which is not on main"
+              exit 1
+            fi
+            registry=false
+            broadcast=true
+          else
+            network="$INPUT_NETWORK"
+            registry="$INPUT_REGISTRY"
+            broadcast="$INPUT_BROADCAST"
+            if [ "$network" = "arbitrum" ]; then
+              environment=contracts-mainnet
+            else
+              environment=contracts-testnet
+            fi
+          fi
+          {
+            echo "run=true"
+            echo "network=$network"
+            echo "environment=$environment"
+            echo "registry=$registry"
+            echo "broadcast=$broadcast"
+          } >> "$GITHUB_OUTPUT"
+
   # THE DEPLOYMENT CANNOT START ON A TREE THE ANALYZERS HAVE NOT SEEN. The workflow is the same one that runs on PRs
-  # and main, called here so the testnet lane has its own gate even when the deploy branch is dispatched by hand.
+  # and main, called here so a release has its own gate even when nothing was pushed to a branch first.
   security:
+    needs: prepare
+    if: needs.prepare.outputs.run == 'true'
     uses: ./.github/workflows/security.yml
 
   deploy:
-    needs: security
+    needs: [prepare, security]
+    if: needs.prepare.outputs.run == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 30
-    environment: ${{ inputs.network == 'arbitrum' && 'contracts-mainnet' || 'contracts-testnet' }}
+    environment: ${{ needs.prepare.outputs.environment }}
+    # The manifest PR is a write. The deploy job is the only job that needs it; `security` keeps read-only access.
+    permissions:
+      contents: write
+      pull-requests: write
     steps:
       - name: The confirmation must name the network before anything is sent
+        if: github.event_name == 'workflow_dispatch'
         env:
-          NETWORK: ${{ inputs.network }}
-          BROADCAST: ${{ inputs.broadcast }}
+          NETWORK: ${{ needs.prepare.outputs.network }}
+          BROADCAST: ${{ needs.prepare.outputs.broadcast }}
           CONFIRMATION: ${{ inputs.confirmation }}
         run: |
           set -eu
@@ -82,6 +167,10 @@ jobs:
 
       - name: Checkout
         uses: actions/checkout@v7
+        with:
+          # A release deploys the tagged commit; a manual run deploys main.
+          ref: ${{ github.event_name == 'release' && github.event.release.tag_name || 'main' }}
+          fetch-depth: 0
 
       - name: Set up Node
         uses: actions/setup-node@v7
@@ -101,13 +190,41 @@ jobs:
       - name: Build
         run: forge build
 
+      # THE TOKEN IS CHECKED BEFORE THE FIRST TRANSACTION. A token that cannot push would otherwise fail only when
+      # the manifest PR is opened, after the contracts are already on chain. Without a token the fallback
+      # `github.token` is used, which opens the PR but does not trigger its checks; that is a warning, not a stop.
+      - name: Check the manifest token before spending gas
+        env:
+          TOKEN: ${{ secrets.DEPLOY_PR_TOKEN }}
+        run: |
+          set -eu
+          if [ -z "$TOKEN" ]; then
+            echo "::warning::DEPLOY_PR_TOKEN is not set; the manifest PR will use github.token and its checks will not run"
+            exit 0
+          fi
+          code=$(curl -sS -o "$RUNNER_TEMP/repository.json" -w '%{http_code}' \
+            -H "Authorization: Bearer $TOKEN" -H "Accept: application/vnd.github+json" \
+            "https://api.github.com/repos/${{ github.repository }}")
+          if [ "$code" != "200" ]; then
+            echo "::error::DEPLOY_PR_TOKEN cannot read ${{ github.repository }} (HTTP $code)"
+            exit 1
+          fi
+          node -e '
+            const repo = require(process.argv[1]);
+            if (!repo.permissions || !repo.permissions.push) {
+              console.error("DEPLOY_PR_TOKEN has no write access to the repository");
+              process.exit(1);
+            }
+            console.log("DEPLOY_PR_TOKEN can push");
+          ' "$RUNNER_TEMP/repository.json"
+
       # THE KEY IS PASSED THROUGH THE ENVIRONMENT, NOT THE COMMAND LINE, and the shell never echoes it: a key in
       # `ps` or in a trace is a leaked key. `--private-key` reads the variable at run time.
       - name: Deploy
         env:
-          NETWORK: ${{ inputs.network }}
-          REGISTRY: ${{ inputs.registry }}
-          BROADCAST: ${{ inputs.broadcast }}
+          NETWORK: ${{ needs.prepare.outputs.network }}
+          REGISTRY: ${{ needs.prepare.outputs.registry }}
+          BROADCAST: ${{ needs.prepare.outputs.broadcast }}
           SEPOLIA_RPC_URL: ${{ secrets.ARBITRUM_SEPOLIA_RPC_URL }}
           MAINNET_RPC_URL: ${{ secrets.ARBITRUM_RPC_URL }}
           DEPLOYER_PRIVATE_KEY: ${{ secrets.DEPLOYER_PRIVATE_KEY }}
@@ -128,8 +245,8 @@ jobs:
       # the chain id, the transaction hashes and every created contract; parsing prose would break on a format change.
       - name: Name the deployed addresses
         env:
-          NETWORK: ${{ inputs.network }}
-          BROADCAST: ${{ inputs.broadcast }}
+          NETWORK: ${{ needs.prepare.outputs.network }}
+          BROADCAST: ${{ needs.prepare.outputs.broadcast }}
         run: |
           set -eu
           if [ "$BROADCAST" != "true" ]; then
@@ -169,11 +286,55 @@ jobs:
           console.log(text);
           NODE
 
+      # A RELEASE GETS A MANIFEST, A MANUAL RUN DOES NOT. The manifest carries the addresses, the tag, the commit and
+      # the implementation code hash; the node and the clients read this file instead of copying addresses by hand.
+      - name: Record the release manifest
+        if: github.event_name == 'release' && needs.prepare.outputs.broadcast == 'true'
+        env:
+          NETWORK: ${{ needs.prepare.outputs.network }}
+          TAG: ${{ github.event.release.tag_name }}
+          COMMIT: ${{ github.sha }}
+          SEPOLIA_RPC_URL: ${{ secrets.ARBITRUM_SEPOLIA_RPC_URL }}
+          MAINNET_RPC_URL: ${{ secrets.ARBITRUM_RPC_URL }}
+        run: |
+          set -eu
+          if [ "$NETWORK" = "arbitrum" ]; then rpc="$MAINNET_RPC_URL"; chain="42161"; else rpc="$SEPOLIA_RPC_URL"; chain="421614"; fi
+          run="broadcast/Deploy.s.sol/$chain/run-latest.json"
+          if [ ! -f "$run" ]; then echo "::error::no broadcast file at $run"; exit 1; fi
+          factory=$(node -e '
+            const j = JSON.parse(require("node:fs").readFileSync(process.argv[1], "utf8"));
+            const t = (j.transactions || []).find((x) => x.transactionType === "CREATE" && x.contractName === "NinseiEscrowFactory");
+            if (!t) { console.error("no factory in the broadcast file"); process.exit(1); }
+            process.stdout.write(t.contractAddress);
+          ' "$run")
+          implementation=$(cast call "$factory" "implementation()(address)" --rpc-url "$rpc" | tr -d '[:space:]')
+          codehash=$(cast call "$factory" "implementationCodeHash()(bytes32)" --rpc-url "$rpc" | tr -d '[:space:]')
+          compiler=$(sed -n 's/^solc_version *= *"\([^"]*\)".*/\1/p' foundry.toml | head -1)
+          node tools/deploy-manifest.mjs \
+            --run "$run" --network "$NETWORK" --tag "$TAG" --commit "$COMMIT" --compiler "$compiler" \
+            --implementation "$implementation" --codehash "$codehash" --out "deployments/$chain.json"
+
+      # A PULL REQUEST, NOT A PUSH. The manifest changes what every client trusts; a human reviews it before `main`
+      # moves. `DEPLOY_PR_TOKEN` matters here: PRs created with `github.token` do not trigger their own checks.
+      - name: Open the address pull request
+        if: github.event_name == 'release' && needs.prepare.outputs.broadcast == 'true'
+        uses: peter-evans/create-pull-request@v7
+        with:
+          token: ${{ secrets.DEPLOY_PR_TOKEN || github.token }}
+          base: main
+          branch: develop/deploy-${{ github.event.release.tag_name }}
+          add-paths: deployments
+          commit-message: "deploy: record ${{ needs.prepare.outputs.network }} addresses from ${{ github.event.release.tag_name }}"
+          title: "deploy: record ${{ needs.prepare.outputs.network }} addresses from ${{ github.event.release.tag_name }}"
+          body-path: deployment-addresses.md
+          delete-branch: false
+
       - name: Keep the addresses
         uses: actions/upload-artifact@v7
         with:
-          name: deployment-${{ inputs.network }}
+          name: deployment-${{ needs.prepare.outputs.network }}
           path: |
             deployment-addresses.md
             deployment-addresses.json
+            deployments/
             broadcast/Deploy.s.sol/**/run-latest.json
