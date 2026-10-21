@@ -52,7 +52,8 @@ contract NinseiFeeVault {
         uint256 amount = balanceOf[msg.sender];
         if (amount == 0) revert NothingToWithdraw();
         balanceOf[msg.sender] = 0;
-        // aderyn-fp-next-line(eth-send-unchecked-address) - the recipient is msg.sender and the amount is its own credit.
+        // The recipient is msg.sender and the amount is its own credit.
+        // aderyn-fp-next-line(eth-send-unchecked-address)
         (bool ok,) = msg.sender.call{value: amount}("");
         if (!ok) revert TransferFailed();
         emit Withdrawn(msg.sender, amount);
