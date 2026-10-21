@@ -1,0 +1,34 @@
+{
+  "schema": 1,
+  "network": "arbitrum-sepolia",
+  "chainId": 421614,
+  "tag": "contracts-testnet-2026.10.21",
+  "commit": "9886dc03cf0c51fdd58328fd1434ad2faa27c071",
+  "compiler": "0.8.37",
+  "deployedAt": "2026-10-21T15:07:52.733Z",
+  "factory": {
+    "address": "0x3ee25f12758ec28e5b3045d16132d89cd0bf341f",
+    "transaction": "0x61da6d34c77dee1e1ada04dbbe9cbb1c86e5297acbc5a5b08320df20a2cf3ef6"
+  },
+  "cashier": {
+    "address": "0x1123a3875775da25fa181af0d91eb278e94a5dfb",
+    "transaction": "0x7a390c151431ba937791f7f542ebeaecacd4f448c1762c1bc5b006a8a2d1cc68"
+  },
+  "registry": null,
+  "implementation": {
+    "address": "0x3c537F40b55dA7d6919760CDf5be45023bcF6b80",
+    "codehash": "0xf97af2b4eed8c646d82bce001e52ff03c065d43127073f8ee52271b65c35d659"
+  },
+  "transactions": [
+    {
+      "contract": "NinseiEscrowFactory",
+      "address": "0x3ee25f12758ec28e5b3045d16132d89cd0bf341f",
+      "transaction": "0x61da6d34c77dee1e1ada04dbbe9cbb1c86e5297acbc5a5b08320df20a2cf3ef6"
+    },
+    {
+      "contract": "NinseiFeeVault",
+      "address": "0x1123a3875775da25fa181af0d91eb278e94a5dfb",
+      "transaction": "0x7a390c151431ba937791f7f542ebeaecacd4f448c1762c1bc5b006a8a2d1cc68"
+    }
+  ]
+}
