@@ -755,6 +755,77 @@ contract NinseiEscrowTest {
         require(d1 != d2, "claimTip is inside the signed set: a change must change the digest");
     }
 
+    /// @dev A TIP ABOVE THE PAYOUT IS REFUSED AT BIRTH, WITH THE FEE TAKEN OUT. The bound is `amount - fee` on a
+    /// sell, not the gross amount: a fee-aware boundary is the difference between refusing a claim the escrow cannot
+    /// pay and accepting one that leaves the fee behind.
+    function testClaimTipBoundaryUsesTheFeeAdjustedPayout() public {
+        OrderQuote.Quote memory q = sellQuote(AMOUNT, FEE_BPS, FEE_TO);
+        uint256 fee = AMOUNT * FEE_BPS / 10000;
+        q.claimTip = AMOUNT - fee;
+        vm.deal(address(this), AMOUNT);
+        require(tryCreate(q, commitOf(HALF_LOCKER), AMOUNT), "a tip equal to the payout must be accepted");
+        q.claimTip = AMOUNT - fee + 1;
+        vm.deal(address(this), AMOUNT);
+        require(!tryCreate(q, commitOf(HALF_LOCKER), AMOUNT), "a tip above the fee-adjusted payout must be refused");
+    }
+
+    /// @dev THE SUM WITH A FEE. A tip is taken from the payout, not from the gross amount: the claimer receives
+    /// `amount - fee - tip`, the fee goes to the vault, and the sender takes exactly the tip.
+    function testClaimTipSplitWithAFeeIsExact() public {
+        OrderQuote.Quote memory q = sellQuote(AMOUNT, FEE_BPS, FEE_TO);
+        uint256 fee = AMOUNT * FEE_BPS / 10000;
+        q.claimTip = 0.01 ether;
+        vm.deal(address(this), AMOUNT);
+        NinseiEscrow escrow = createWith(q, commitOf(HALF_LOCKER), AMOUNT);
+        vm.prank(providerAddr());
+        escrow.markReady();
+        vm.warp(MID);
+        uint256 senderBefore = STRANGER.balance;
+        uint256 claimerBefore = USER.balance;
+        uint256 vaultBefore = vault.balanceOf(FEE_TO);
+        vm.prank(STRANGER);
+        escrow.claim(HALF_CLAIMER);
+        require(STRANGER.balance == senderBefore + q.claimTip, "the sender must take exactly the tip");
+        require(
+            USER.balance == claimerBefore + AMOUNT - fee - q.claimTip, "the claimer must take the payout less the tip"
+        );
+        require(vault.balanceOf(FEE_TO) == vaultBefore + fee, "the fee must still be credited in full");
+        require(address(escrow).balance == 0, "the escrow must be empty after the split");
+    }
+
+    /// @dev THE TIP IS INSIDE `termsHash`, NOT ONLY THE EIP-712 DIGEST. The hash is compared against a mirror of the
+    /// formula: an implementation that hashes a zero tip instead of `_claimTip()` stops matching this equality.
+    function testClaimTipIsBoundIntoTermsHash() public {
+        OrderQuote.Quote memory q = sellQuote(AMOUNT, FEE_BPS, FEE_TO);
+        q.claimTip = 12345;
+        vm.deal(address(this), AMOUNT);
+        NinseiEscrow escrow = createWith(q, commitOf(HALF_LOCKER), AMOUNT);
+        uint256 fee = AMOUNT * FEE_BPS / 10000;
+        bytes32 expected = keccak256(
+            abi.encode(
+                providerAddr(),
+                USER,
+                commitOf(HALF_LOCKER),
+                commitOf(HALF_CLAIMER),
+                PT_LOCKER,
+                PT_CLAIMER,
+                PT_VIEW_LOCKER,
+                AMOUNT,
+                READY_BY,
+                T1,
+                address(escrow),
+                block.chainid,
+                registry,
+                address(vault),
+                uint16(FEE_BPS),
+                fee,
+                FEE_TO,
+                q.claimTip
+            )
+        );
+        require(escrow.termsHash() == expected, "claimTip must be the last field of the on-chain terms hash");
+    }
+
     /// @dev Fuzz inputs are mapped into a range instead of using `vm.bound`: the cheatcode is not part of the minimal
     /// Vm surface this file declares, and a local modulo keeps the tests independent of cheatcode changes.
     function clamp(uint256 x, uint256 lo, uint256 hi) private pure returns (uint256) {
