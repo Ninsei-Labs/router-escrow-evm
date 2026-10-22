@@ -31,11 +31,11 @@ jobs:
       # THE VERSION IS PINNED ON PURPOSE. The input is named `version` in that action's own
       # action.yml (foundry-rs/foundry-toolchain@v1: "Foundry version to install"); without a pin the
       # action installs `stable`, so the build would depend on whatever Foundry shipped that week.
-      # v1.8.5 (2026-10-05) is the version the mirror's CI runs its contract tests on too.
-      - name: Install Foundry v1.8.5
+      # v1.8.6 (2026-10-21) is the version the mirror's CI runs its contract tests on too.
+      - name: Install Foundry v1.8.6
         uses: foundry-rs/foundry-toolchain@v1
         with:
-          version: v1.8.5
+          version: v1.8.6
 
       - name: forge build
         run: forge build
