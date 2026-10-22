@@ -6,7 +6,7 @@
 //
 // Usage:
 //   node tools/deploy-manifest.mjs --run broadcast/Deploy.s.sol/421614/run-latest.json \
-//     --network arbitrum-sepolia --tag contracts-testnet-2026.10.21 --commit <sha> --compiler 0.8.37 \
+//     --network arbitrum-sepolia --tag contracts-testnet-2026.10.21 --commit <sha> --compiler 0.8.38 \
 //     --implementation 0x... --codehash 0x... --out deployments/421614.json
 
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
