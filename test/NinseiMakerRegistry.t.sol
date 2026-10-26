@@ -49,16 +49,26 @@ contract NinseiMakerRegistryTest {
     address private LEAKED;
     address private STRANGER;
 
-    /// @dev The quote keys the checks work with. Different addresses - different keys.
-    address private constant KEY1 = address(0x1111);
-    address private constant KEY2 = address(0x2222);
-    address private constant KEY3 = address(0x3333);
-    address private constant KEY4 = address(0x4444);
-    address private constant KEY5 = address(0x5555);
-    address private constant KEY6 = address(0x6666);
-    address private constant KEY7 = address(0x7777);
-    address private constant KEY8 = address(0x8888);
-    address private constant KEY9 = address(0x9999);
+    /// @dev The quote keys the checks work with. Each has a private key, because the registry now requires the
+    /// DELEGATED KEY itself to sign the consent; the addresses are derived in setUp.
+    uint256 private constant KEY1_PK = 0x1001;
+    uint256 private constant KEY2_PK = 0x1002;
+    uint256 private constant KEY3_PK = 0x1003;
+    uint256 private constant KEY4_PK = 0x1004;
+    uint256 private constant KEY5_PK = 0x1005;
+    uint256 private constant KEY6_PK = 0x1006;
+    uint256 private constant KEY7_PK = 0x1007;
+    uint256 private constant KEY8_PK = 0x1008;
+    uint256 private constant KEY9_PK = 0x1009;
+    address private KEY1;
+    address private KEY2;
+    address private KEY3;
+    address private KEY4;
+    address private KEY5;
+    address private KEY6;
+    address private KEY7;
+    address private KEY8;
+    address private KEY9;
 
     string private constant ENDPOINT = "https://maker.example/rfq";
     /// @dev THE FACTORY the provider names as their own in the record. The registry does NOT check it - it only stores it.
@@ -71,6 +81,15 @@ contract NinseiMakerRegistryTest {
         PROVIDER2 = vm.addr(PROVIDER2_PK);
         LEAKED = vm.addr(LEAKED_PK);
         STRANGER = vm.addr(STRANGER_PK);
+        KEY1 = vm.addr(KEY1_PK);
+        KEY2 = vm.addr(KEY2_PK);
+        KEY3 = vm.addr(KEY3_PK);
+        KEY4 = vm.addr(KEY4_PK);
+        KEY5 = vm.addr(KEY5_PK);
+        KEY6 = vm.addr(KEY6_PK);
+        KEY7 = vm.addr(KEY7_PK);
+        KEY8 = vm.addr(KEY8_PK);
+        KEY9 = vm.addr(KEY9_PK);
         registry = new NinseiMakerRegistry();
     }
 
@@ -99,21 +118,22 @@ contract NinseiMakerRegistryTest {
         return makeProofOn(registry, pk, provider, key, registry.nonce(provider));
     }
 
-    /// @dev Add a key the way the maker node itself does: a wallet signature at the current nonce.
-    function addKey(address provider, uint256 pk, address key) private {
-        bytes memory proof = makeProof(pk, provider, key);
+    /// @dev Add a key the way the maker node itself does: the delegated key signs at the current nonce.
+    function addKey(address provider, uint256 keyPk) private {
+        address key = vm.addr(keyPk);
+        bytes memory proof = makeProof(keyPk, provider, key);
         vm.prank(provider);
         registry.addQuoteKey(key, proof);
     }
 
-    function addKeys1to7(address provider, uint256 pk) private {
-        addKey(provider, pk, KEY1);
-        addKey(provider, pk, KEY2);
-        addKey(provider, pk, KEY3);
-        addKey(provider, pk, KEY4);
-        addKey(provider, pk, KEY5);
-        addKey(provider, pk, KEY6);
-        addKey(provider, pk, KEY7);
+    function addKeys1to7(address provider) private {
+        addKey(provider, KEY1_PK);
+        addKey(provider, KEY2_PK);
+        addKey(provider, KEY3_PK);
+        addKey(provider, KEY4_PK);
+        addKey(provider, KEY5_PK);
+        addKey(provider, KEY6_PK);
+        addKey(provider, KEY7_PK);
     }
 
     // --- registration -------------------------------------------------------------------
@@ -158,7 +178,7 @@ contract NinseiMakerRegistryTest {
 
     function testSetUpdatesRecordWithoutTouchingKeysOrNonce() public {
         setDefault(PROVIDER);
-        addKey(PROVIDER, PROVIDER_PK, KEY1);
+        addKey(PROVIDER, KEY1_PK);
         require(registry.nonce(PROVIDER) == 1, "adding a key moves the nonce");
 
         setDefault(PROVIDER, "https://maker.example/v2");
@@ -190,7 +210,7 @@ contract NinseiMakerRegistryTest {
 
     function testAddQuoteKeyHappyPath() public {
         setDefault(PROVIDER);
-        addKey(PROVIDER, PROVIDER_PK, KEY1);
+        addKey(PROVIDER, KEY1_PK);
 
         require(registry.providerOf(KEY1) == PROVIDER, "the key must resolve to its provider");
         require(registry.providerOf(PROVIDER) == PROVIDER, "the provider still confirms itself");
@@ -201,14 +221,26 @@ contract NinseiMakerRegistryTest {
         require(registry.recordOf(PROVIDER).exists, "the record is untouched by delegation");
     }
 
+    /// @dev THE PROVIDER'S OWN SIGNATURE IS NOT CONSENT FROM THE KEY (#33). Before this rule a provider could
+    /// reserve any fresh wallet as their quote key; that wallet could neither register nor revoke it.
+    function testProviderCannotAttachAKeyWithoutItsSignature() public {
+        setDefault(PROVIDER);
+        bytes memory proof = makeProof(PROVIDER_PK, PROVIDER, KEY1);
+        vm.prank(PROVIDER);
+        vm.expectRevert(NinseiMakerRegistry.BadProof.selector);
+        registry.addQuoteKey(KEY1, proof);
+        require(registry.providerOf(KEY1) == address(0), "a key without its own signature must not land");
+        require(registry.keyCountOf(PROVIDER) == 0, "the key set must stay empty");
+    }
+
     function testCapIsEightAndTheNinthKeyIsRejected() public {
         setDefault(PROVIDER);
-        addKeys1to7(PROVIDER, PROVIDER_PK);
-        addKey(PROVIDER, PROVIDER_PK, KEY8);
+        addKeys1to7(PROVIDER);
+        addKey(PROVIDER, KEY8_PK);
         require(registry.keyCountOf(PROVIDER) == 8, "eight keys must be accepted");
         require(registry.nonce(PROVIDER) == 8, "eight additions, eight nonce steps");
 
-        bytes memory proof = makeProof(PROVIDER_PK, PROVIDER, KEY9);
+        bytes memory proof = makeProof(KEY9_PK, PROVIDER, KEY9);
         vm.prank(PROVIDER);
         vm.expectRevert(NinseiMakerRegistry.TooManyKeys.selector);
         registry.addQuoteKey(KEY9, proof);
@@ -218,7 +250,7 @@ contract NinseiMakerRegistryTest {
         // Revocation frees a slot: the cap is a bound on the set, not a lifetime counter.
         vm.prank(PROVIDER);
         registry.removeQuoteKey(KEY1);
-        addKey(PROVIDER, PROVIDER_PK, KEY9);
+        addKey(PROVIDER, KEY9_PK);
         require(registry.providerOf(KEY9) == PROVIDER, "after revocation a new key fits again");
     }
 
@@ -239,8 +271,8 @@ contract NinseiMakerRegistryTest {
 
     function testRepeatAddIsRefused() public {
         setDefault(PROVIDER);
-        addKey(PROVIDER, PROVIDER_PK, KEY1);
-        bytes memory proof = makeProof(PROVIDER_PK, PROVIDER, KEY1);
+        addKey(PROVIDER, KEY1_PK);
+        bytes memory proof = makeProof(KEY1_PK, PROVIDER, KEY1);
         vm.prank(PROVIDER);
         vm.expectRevert(NinseiMakerRegistry.KeyAlreadyAdded.selector);
         registry.addQuoteKey(KEY1, proof);
@@ -249,9 +281,9 @@ contract NinseiMakerRegistryTest {
     function testKeyOwnedByAnotherProviderIsRefused() public {
         setDefault(PROVIDER);
         setDefault(PROVIDER2);
-        addKey(PROVIDER, PROVIDER_PK, KEY1);
+        addKey(PROVIDER, KEY1_PK);
 
-        bytes memory proof = makeProof(PROVIDER2_PK, PROVIDER2, KEY1);
+        bytes memory proof = makeProof(KEY1_PK, PROVIDER2, KEY1);
         vm.prank(PROVIDER2);
         vm.expectRevert(NinseiMakerRegistry.KeyTaken.selector);
         registry.addQuoteKey(KEY1, proof);
@@ -263,7 +295,7 @@ contract NinseiMakerRegistryTest {
     function testRegisteredProviderCannotBecomeAKey() public {
         setDefault(PROVIDER);
         setDefault(PROVIDER2);
-        bytes memory proof = makeProof(PROVIDER2_PK, PROVIDER2, PROVIDER);
+        bytes memory proof = makeProof(PROVIDER_PK, PROVIDER2, PROVIDER);
         vm.prank(PROVIDER2);
         vm.expectRevert(NinseiMakerRegistry.KeyTaken.selector);
         registry.addQuoteKey(PROVIDER, proof);
@@ -272,7 +304,7 @@ contract NinseiMakerRegistryTest {
     /// @dev And the converse: a delegated key cannot itself open a provider record.
     function testDelegatedKeyCannotRegisterAsProvider() public {
         setDefault(PROVIDER);
-        addKey(PROVIDER, PROVIDER_PK, KEY1);
+        addKey(PROVIDER, KEY1_PK);
         vm.prank(KEY1);
         vm.expectRevert(NinseiMakerRegistry.AlreadyAQuoteKey.selector);
         registry.set("https://rogue.example", bytes32(0), 0, FACTORY);
@@ -295,7 +327,7 @@ contract NinseiMakerRegistryTest {
     function testProofForAnotherRegistryIsRefused() public {
         setDefault(PROVIDER);
         NinseiMakerRegistry other = new NinseiMakerRegistry();
-        bytes memory proof = makeProofOn(other, PROVIDER_PK, PROVIDER, KEY1, registry.nonce(PROVIDER));
+        bytes memory proof = makeProofOn(other, KEY1_PK, PROVIDER, KEY1, registry.nonce(PROVIDER));
         vm.prank(PROVIDER);
         vm.expectRevert(NinseiMakerRegistry.BadProof.selector);
         registry.addQuoteKey(KEY1, proof);
@@ -306,7 +338,7 @@ contract NinseiMakerRegistryTest {
     function testProofForAnotherChainIdIsRefused() public {
         setDefault(PROVIDER);
         vm.chainId(11155111); // sepolia
-        bytes memory proof = makeProof(PROVIDER_PK, PROVIDER, KEY1);
+        bytes memory proof = makeProof(KEY1_PK, PROVIDER, KEY1);
         vm.chainId(42161); // arbitrum one
         vm.prank(PROVIDER);
         vm.expectRevert(NinseiMakerRegistry.BadProof.selector);
@@ -315,9 +347,9 @@ contract NinseiMakerRegistryTest {
 
     function testProofWithAStaleNonceIsRefused() public {
         setDefault(PROVIDER);
-        addKey(PROVIDER, PROVIDER_PK, KEY1); // nonce -> 1
+        addKey(PROVIDER, KEY1_PK); // nonce -> 1
         // The signature for KEY2 was made at nonce 0, but it has already been spent.
-        bytes memory proof = makeProofOn(registry, PROVIDER_PK, PROVIDER, KEY2, 0);
+        bytes memory proof = makeProofOn(registry, KEY2_PK, PROVIDER, KEY2, 0);
         vm.prank(PROVIDER);
         vm.expectRevert(NinseiMakerRegistry.BadProof.selector);
         registry.addQuoteKey(KEY2, proof);
@@ -329,7 +361,7 @@ contract NinseiMakerRegistryTest {
     /// which grows on every change of the set, and on checking the signature against the CURRENT nonce.
     function testOldProofCannotReplayAfterKeyRevocation() public {
         setDefault(PROVIDER);
-        bytes memory proof = makeProofOn(registry, PROVIDER_PK, PROVIDER, KEY1, 0);
+        bytes memory proof = makeProofOn(registry, KEY1_PK, PROVIDER, KEY1, 0);
 
         vm.prank(PROVIDER);
         registry.addQuoteKey(KEY1, proof);
@@ -364,7 +396,7 @@ contract NinseiMakerRegistryTest {
     function testOnlyProviderCanRevokeKey() public {
         setDefault(PROVIDER);
         setDefault(PROVIDER2);
-        addKey(PROVIDER, PROVIDER_PK, KEY1);
+        addKey(PROVIDER, KEY1_PK);
 
         // An outsider (including another provider) cannot revoke someone else's key.
         vm.prank(STRANGER);
@@ -395,7 +427,7 @@ contract NinseiMakerRegistryTest {
     /// and it already is a key. It can neither add, nor remove, nor open a record of its own.
     function testLeakedQuoteKeyCannotAddOrRemoveAnything() public {
         setDefault(PROVIDER);
-        addKey(PROVIDER, PROVIDER_PK, LEAKED);
+        addKey(PROVIDER, LEAKED_PK);
         require(registry.providerOf(LEAKED) == PROVIDER, "the leaked key is delegated to the provider");
 
         // Add another key: it can make the signature, but it has no record.
@@ -411,7 +443,7 @@ contract NinseiMakerRegistryTest {
         registry.addQuoteKey(LEAKED, "");
 
         // Remove someone else's key and itself - it is not a provider.
-        addKey(PROVIDER, PROVIDER_PK, KEY2);
+        addKey(PROVIDER, KEY2_PK);
         vm.prank(LEAKED);
         vm.expectRevert(NinseiMakerRegistry.NotProvider.selector);
         registry.removeQuoteKey(KEY2);
@@ -429,7 +461,7 @@ contract NinseiMakerRegistryTest {
 
     function testRevocationIsImmediate() public {
         setDefault(PROVIDER);
-        addKey(PROVIDER, PROVIDER_PK, KEY1);
+        addKey(PROVIDER, KEY1_PK);
         require(registry.providerOf(KEY1) == PROVIDER, "the key works");
         // No delays and no two steps: the revocation takes effect in the same transaction.
         vm.prank(PROVIDER);
@@ -440,8 +472,8 @@ contract NinseiMakerRegistryTest {
 
     function testRemoveClearsKeysAndZeroesProviderOf() public {
         setDefault(PROVIDER);
-        addKey(PROVIDER, PROVIDER_PK, KEY1);
-        addKey(PROVIDER, PROVIDER_PK, KEY2);
+        addKey(PROVIDER, KEY1_PK);
+        addKey(PROVIDER, KEY2_PK);
         require(registry.providerOf(KEY1) == PROVIDER && registry.providerOf(KEY2) == PROVIDER, "both keys delegated");
 
         vm.prank(PROVIDER);
@@ -468,21 +500,21 @@ contract NinseiMakerRegistryTest {
     function testNonceGrowsMonotonicallyAcrossChanges() public {
         setDefault(PROVIDER);
         require(registry.nonce(PROVIDER) == 0, "a fresh record starts at zero");
-        addKey(PROVIDER, PROVIDER_PK, KEY1);
+        addKey(PROVIDER, KEY1_PK);
         require(registry.nonce(PROVIDER) == 1, "add");
-        addKey(PROVIDER, PROVIDER_PK, KEY2);
+        addKey(PROVIDER, KEY2_PK);
         require(registry.nonce(PROVIDER) == 2, "add");
         vm.prank(PROVIDER);
         registry.removeQuoteKey(KEY1);
         require(registry.nonce(PROVIDER) == 3, "revoke");
-        addKey(PROVIDER, PROVIDER_PK, KEY1);
+        addKey(PROVIDER, KEY1_PK);
         require(registry.nonce(PROVIDER) == 4, "re-add on a fresh nonce");
         vm.prank(PROVIDER);
         registry.remove();
         require(registry.nonce(PROVIDER) == 5, "remove");
         setDefault(PROVIDER);
         require(registry.nonce(PROVIDER) == 5, "re-registration does not reset the nonce");
-        addKey(PROVIDER, PROVIDER_PK, KEY1);
+        addKey(PROVIDER, KEY1_PK);
         require(registry.nonce(PROVIDER) == 6, "and the next add continues from where it was");
     }
 
@@ -522,11 +554,11 @@ contract NinseiMakerRegistryTest {
 
         vm.recordLogs();
         setDefault(PROVIDER); // 1 ProviderSet
-        addKey(PROVIDER, PROVIDER_PK, KEY1); // 2 QuoteKeyAdded
+        addKey(PROVIDER, KEY1_PK); // 2 QuoteKeyAdded
         vm.prank(PROVIDER);
         registry.removeQuoteKey(KEY1); // 3 QuoteKeyRemoved
         setDefault(PROVIDER); // 4 ProviderSet
-        addKey(PROVIDER, PROVIDER_PK, KEY1); // 5 QuoteKeyAdded
+        addKey(PROVIDER, KEY1_PK); // 5 QuoteKeyAdded
         vm.prank(PROVIDER);
         registry.remove(); // 6 QuoteKeyRemoved + 7 ProviderRemoved
 
@@ -565,7 +597,7 @@ contract NinseiMakerRegistryTest {
     function testHighSProofIsRefusedEvenThoughItRecovers() public {
         setDefault(PROVIDER);
         bytes32 digest = registry.quoteKeyDigest(PROVIDER, KEY1, registry.nonce(PROVIDER));
-        (uint8 v, bytes32 r, bytes32 s) = vm.sign(PROVIDER_PK, digest);
+        (uint8 v, bytes32 r, bytes32 s) = vm.sign(KEY1_PK, digest);
         uint256 n = 0xFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFEBAAEDCE6AF48A03BBFD25E8CD0364141;
         uint256 flip = n - uint256(s);
         require(flip > n / 2, "the twin must carry a high s");
@@ -586,7 +618,7 @@ contract NinseiMakerRegistryTest {
     function testProofWithVInZeroOneConventionIsAccepted() public {
         setDefault(PROVIDER);
         bytes32 digest = registry.quoteKeyDigest(PROVIDER, KEY1, registry.nonce(PROVIDER));
-        (uint8 v, bytes32 r, bytes32 s) = vm.sign(PROVIDER_PK, digest);
+        (uint8 v, bytes32 r, bytes32 s) = vm.sign(KEY1_PK, digest);
         require(v == 27 || v == 28, "vm.sign returns a canonical v");
         uint8 vRaw = v - 27; // 0 or 1: raw recovery id
         bytes memory proof = abi.encodePacked(r, s, vRaw);
