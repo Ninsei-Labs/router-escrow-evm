@@ -2,33 +2,41 @@
   "schema": 1,
   "network": "arbitrum-sepolia",
   "chainId": 421614,
-  "tag": "contracts-testnet-2026.10.21",
-  "commit": "9886dc03cf0c51fdd58328fd1434ad2faa27c071",
-  "compiler": "0.8.37",
-  "deployedAt": "2026-10-21T15:07:52.733Z",
+  "tag": "contracts-testnet-2026.10.26",
+  "commit": "6c7d13c65c93e57a100b208b1389dab54cf4e323",
+  "compiler": "0.8.38",
+  "deployedAt": "2026-10-26T12:05:13.700Z",
   "factory": {
-    "address": "0x3ee25f12758ec28e5b3045d16132d89cd0bf341f",
-    "transaction": "0x61da6d34c77dee1e1ada04dbbe9cbb1c86e5297acbc5a5b08320df20a2cf3ef6"
+    "address": "0x69b5a6878b542960af4d239ecc60ad1c9e3e6932",
+    "transaction": "0xbe8244da0cb1429edc92d18c7c8b5ba1c6b17c42a5806609d930a6496e918408"
   },
   "cashier": {
-    "address": "0x1123a3875775da25fa181af0d91eb278e94a5dfb",
-    "transaction": "0x7a390c151431ba937791f7f542ebeaecacd4f448c1762c1bc5b006a8a2d1cc68"
+    "address": "0x05b7433f66f2b75cc7ece9ec00af0fb810f9c9e0",
+    "transaction": "0x5966396fba813d52f0143f4f0d0ffb5ef5745dc22cb2fa2a1c468c690bbb08d4"
   },
-  "registry": null,
+  "registry": {
+    "address": "0x4707a6684b654fbd74372ec624efc0f825af0537",
+    "transaction": "0xdcc8b4f71e2959968579bd42e0d17f329592c8908c089dff1fccdc2259ca3b37"
+  },
   "implementation": {
-    "address": "0x3c537F40b55dA7d6919760CDf5be45023bcF6b80",
-    "codehash": "0xf97af2b4eed8c646d82bce001e52ff03c065d43127073f8ee52271b65c35d659"
+    "address": "0x2E0214c6242fB794a4cC861D609Ecee544735170",
+    "codehash": "0xc6cde36301b6551a6ca8bd2c47fbd5ffd01ffcdf22d2f6909be2b3b2dcf360b4"
   },
   "transactions": [
     {
       "contract": "NinseiEscrowFactory",
-      "address": "0x3ee25f12758ec28e5b3045d16132d89cd0bf341f",
-      "transaction": "0x61da6d34c77dee1e1ada04dbbe9cbb1c86e5297acbc5a5b08320df20a2cf3ef6"
+      "address": "0x69b5a6878b542960af4d239ecc60ad1c9e3e6932",
+      "transaction": "0xbe8244da0cb1429edc92d18c7c8b5ba1c6b17c42a5806609d930a6496e918408"
     },
     {
       "contract": "NinseiFeeVault",
-      "address": "0x1123a3875775da25fa181af0d91eb278e94a5dfb",
-      "transaction": "0x7a390c151431ba937791f7f542ebeaecacd4f448c1762c1bc5b006a8a2d1cc68"
+      "address": "0x05b7433f66f2b75cc7ece9ec00af0fb810f9c9e0",
+      "transaction": "0x5966396fba813d52f0143f4f0d0ffb5ef5745dc22cb2fa2a1c468c690bbb08d4"
+    },
+    {
+      "contract": "NinseiMakerRegistry",
+      "address": "0x4707a6684b654fbd74372ec624efc0f825af0537",
+      "transaction": "0xdcc8b4f71e2959968579bd42e0d17f329592c8908c089dff1fccdc2259ca3b37"
     }
   ]
 }
