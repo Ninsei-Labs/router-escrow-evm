@@ -612,6 +612,9 @@ contract NinseiEscrow {
     /// that is, a point times a scalar WITHOUT curve arithmetic. So the chain checks not "the hash matched" but
     /// "the half is THE VERY ONE" (#123).
     function halfMatchesCommit(bytes32 half, bytes32 commit) private pure returns (bool) {
+        // A REVEALED WORD AT OR ABOVE THE CURVE ORDER IS AN ALIAS, NOT A SECOND HALF. `mulmod` alone accepts both
+        // `h` and `N + h`; the contract must store only the real half so every consumer can use it.
+        if (uint256(half) >= SECP_N) revert BadHalf();
         address q = ecrecover(0, 27, bytes32(SECP_GX), bytes32(mulmod(uint256(half), SECP_GX, SECP_N)));
         return uint160(uint256(commit)) == uint160(q);
     }

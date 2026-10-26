@@ -160,6 +160,9 @@ contract NinseiEscrowTest {
     /// The values are small and well below the orders of both groups; they are what is presented in `claim`/`refund`.
     bytes32 private constant HALF_LOCKER = bytes32(uint256(0x0123456789abcdef));
     bytes32 private constant HALF_CLAIMER = bytes32(uint256(0xfedcba9876543210));
+    /// @dev The secp256k1 group order. A revealed word at or above it is an alias of a smaller half and must be
+    /// refused at the escrow, not left for every consumer to reduce.
+    uint256 private constant SECP_N = 0xFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFEBAAEDCE6AF48A03BBFD25E8CD0364141;
     /// @dev The commitments of these halves are `keccak256(x||y)` of their secp256k1 points `half·G`. Computed OUTSIDE
     /// Solidity (in the node the same points come from `publicHalves`): the test language has nothing to multiply a
     /// point by a scalar, and the contract can do it only via `ecrecover`. The binding is guarded by the test itself:
@@ -1091,6 +1094,28 @@ contract NinseiEscrowTest {
             fails = true;
         }
         require(fails, "half of the other side must be rejected");
+    }
+
+    function testClaimRejectsHalfPlusTheCurveOrder() public {
+        NinseiEscrow escrow = fundedOrder();
+        vm.prank(LOCKER);
+        escrow.markReady();
+        vm.warp(MID);
+        bytes32 alias_ = bytes32(SECP_N + uint256(HALF_CLAIMER));
+        vm.expectRevert(NinseiEscrow.BadHalf.selector);
+        escrow.claim(alias_);
+        require(address(escrow).balance == AMOUNT, "an alias claim must not move funds");
+        require(!escrow.claimed(), "an alias claim must not change the state");
+    }
+
+    function testRefundRejectsHalfPlusTheCurveOrder() public {
+        NinseiEscrow escrow = fundedOrder();
+        vm.warp(T1);
+        bytes32 alias_ = bytes32(SECP_N + uint256(HALF_LOCKER));
+        vm.expectRevert(NinseiEscrow.BadHalf.selector);
+        escrow.refund(alias_);
+        require(address(escrow).balance == AMOUNT, "an alias refund must not move funds");
+        require(!escrow.refunded(), "an alias refund must not change the state");
     }
 
     // --- the claimer's decline (issue #8): the counterpart of a refusal ----------------------
