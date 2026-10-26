@@ -195,8 +195,9 @@ contract NinseiMakerRegistry {
         emit ProviderRemoved(msg.sender);
     }
 
-    /// @notice Add a quote key. It requires an EIP-712 signature FROM THE PROVIDER'S WALLET over
-    /// `(chainId, address of this registry, provider = msg.sender, key, nonce)`.
+    /// @notice Add a quote key. It requires an EIP-712 signature FROM THE DELEGATED KEY over
+    /// `(chainId, address of this registry, provider = msg.sender, key, nonce)`. The provider is still the caller:
+    /// a key cannot be attached to a wallet that never agreed to it.
     function addQuoteKey(address key, bytes calldata proof) external {
         // The provider is always valid on their own: there is nothing to register as their own key.
         if (key == msg.sender) revert ProviderNeedNotRegister();
@@ -246,6 +247,8 @@ contract NinseiMakerRegistry {
     }
 
     /// @dev EIP-712 signature verification via `ecrecover`. `proof` is 65 bytes: r (32) || s (32) || v (1).
+    /// The signature must recover to the DELEGATED KEY, not to the provider: a provider can otherwise attach a
+    /// wallet that never consented, which is the registry-slot griefing filed in #33.
     function _proofMatches(address provider, address key, uint256 nonce_, bytes calldata proof)
         private
         view
@@ -264,6 +267,6 @@ contract NinseiMakerRegistry {
         // Accept both conventions for `v` (0/1 and 27/28): the maker node and the wallet may hand over either.
         if (v < 27) v += 27;
         if (v != 27 && v != 28) return false;
-        return ecrecover(quoteKeyDigest(provider, key, nonce_), v, r, s) == provider;
+        return ecrecover(quoteKeyDigest(provider, key, nonce_), v, r, s) == key;
     }
 }

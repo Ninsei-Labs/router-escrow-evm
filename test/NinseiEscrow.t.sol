@@ -26,6 +26,15 @@ interface Vm {
     function store(address target, bytes32 slot, bytes32 value) external;
     /// @dev Needed to pin that a decline emits `Declined(claimer)` and not some other log.
     function expectEmit(bool checkTopic1, bool checkTopic2, bool checkTopic3, bool checkData) external;
+
+    struct Log {
+        bytes32[] topics;
+        bytes data;
+        address emitter;
+    }
+    /// @dev Read the logs an order creation emitted, so a new event field is checked rather than assumed.
+    function recordLogs() external;
+    function getRecordedLogs() external returns (Log[] memory);
 }
 
 /// @dev A REGISTRY STAND-IN: answers `providerOf(key)` and nothing else. The escrow does not "know" registries,
@@ -160,6 +169,9 @@ contract NinseiEscrowTest {
     /// The values are small and well below the orders of both groups; they are what is presented in `claim`/`refund`.
     bytes32 private constant HALF_LOCKER = bytes32(uint256(0x0123456789abcdef));
     bytes32 private constant HALF_CLAIMER = bytes32(uint256(0xfedcba9876543210));
+    /// @dev The secp256k1 group order. A revealed word at or above it is an alias of a smaller half and must be
+    /// refused at the escrow, not left for every consumer to reduce.
+    uint256 private constant SECP_N = 0xFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFEBAAEDCE6AF48A03BBFD25E8CD0364141;
     /// @dev The commitments of these halves are `keccak256(x||y)` of their secp256k1 points `half·G`. Computed OUTSIDE
     /// Solidity (in the node the same points come from `publicHalves`): the test language has nothing to multiply a
     /// point by a scalar, and the contract can do it only via `ecrecover`. The binding is guarded by the test itself:
@@ -546,9 +558,9 @@ contract NinseiEscrowTest {
         NinseiMakerRegistry real = new NinseiMakerRegistry();
         vm.prank(providerAddr());
         real.set("http://maker.example", bytes32(0), 6, address(0xFAB1));
-        // The wallet signature for delegating a specific key (the registry's own EIP-712).
+        // The DELEGATED KEY signs the consent; the wallet is still the caller that records it.
         bytes32 proofDigest = real.quoteKeyDigest(providerAddr(), delegAddr(), real.nonce(providerAddr()));
-        (uint8 pv, bytes32 pr, bytes32 ps) = vm.sign(PROVIDER_PK, proofDigest);
+        (uint8 pv, bytes32 pr, bytes32 ps) = vm.sign(DELEG_PK, proofDigest);
         vm.prank(providerAddr());
         real.addQuoteKey(delegAddr(), abi.encodePacked(pr, ps, pv));
 
@@ -1091,6 +1103,28 @@ contract NinseiEscrowTest {
             fails = true;
         }
         require(fails, "half of the other side must be rejected");
+    }
+
+    function testClaimRejectsHalfPlusTheCurveOrder() public {
+        NinseiEscrow escrow = fundedOrder();
+        vm.prank(LOCKER);
+        escrow.markReady();
+        vm.warp(MID);
+        bytes32 alias_ = bytes32(SECP_N + uint256(HALF_CLAIMER));
+        vm.expectRevert(NinseiEscrow.BadHalf.selector);
+        escrow.claim(alias_);
+        require(address(escrow).balance == AMOUNT, "an alias claim must not move funds");
+        require(!escrow.claimed(), "an alias claim must not change the state");
+    }
+
+    function testRefundRejectsHalfPlusTheCurveOrder() public {
+        NinseiEscrow escrow = fundedOrder();
+        vm.warp(T1);
+        bytes32 alias_ = bytes32(SECP_N + uint256(HALF_LOCKER));
+        vm.expectRevert(NinseiEscrow.BadHalf.selector);
+        escrow.refund(alias_);
+        require(address(escrow).balance == AMOUNT, "an alias refund must not move funds");
+        require(!escrow.refunded(), "an alias refund must not change the state");
     }
 
     // --- the claimer's decline (issue #8): the counterpart of a refusal ----------------------
@@ -1812,6 +1846,53 @@ contract NinseiEscrowTest {
     // =====================================================================================
     // 7) THE FACTORY
     // =====================================================================================
+
+    /// @dev `OrderCreated` carries the XMR amount in BULK (#32). A recovery page can then match every order from
+    /// the factory's logs without an `eth_getCode` per escrow, which would link a person's orders by IP.
+    function testOrderCreatedCarriesXmrAmount() public {
+        NinseiEscrowFactory freshFactory = new NinseiEscrowFactory();
+        OrderQuote.Quote memory q = buyQuote(AMOUNT, 0, FEE_TO);
+        q.locker = address(this);
+        q.xmrAmount = XMR_AMOUNT;
+        q.salt = keccak256("order-xmr-amount");
+        (bytes32 r, bytes32 s, uint8 v) = signFor(q, address(freshFactory));
+
+        vm.deal(address(this), AMOUNT);
+        vm.recordLogs();
+        freshFactory.createOrderAndFund{value: AMOUNT}(q, r, s, v, commitOf(HALF_LOCKER), PT_LOCKER, PT_VIEW_LOCKER);
+
+        Vm.Log[] memory logs = vm.getRecordedLogs();
+        bytes32 topic = keccak256(
+            "OrderCreated(address,address,address,bytes32,bytes32,bytes32,bytes32,bytes32,uint256,uint256,uint64,uint64,bytes32,address,address,address)"
+        );
+        bool found = false;
+        for (uint256 i = 0; i < logs.length; i++) {
+            if (logs[i].emitter != address(freshFactory) || logs[i].topics[0] != topic) continue;
+            found = true;
+            (,,,,, uint256 amount, uint256 xmrAmount, uint64 readyBy,,,,,) = abi.decode(
+                logs[i].data,
+                (
+                    bytes32,
+                    bytes32,
+                    bytes32,
+                    bytes32,
+                    bytes32,
+                    uint256,
+                    uint256,
+                    uint64,
+                    uint64,
+                    bytes32,
+                    address,
+                    address,
+                    address
+                )
+            );
+            require(amount == AMOUNT, "OrderCreated: amount");
+            require(xmrAmount == XMR_AMOUNT, "OrderCreated: xmrAmount");
+            require(readyBy == q.readyBy, "OrderCreated: readyBy");
+        }
+        require(found, "OrderCreated was not emitted");
+    }
 
     function testFactoryPredictsAndFundsInOneTx() public {
         NinseiEscrowFactory freshFactory = new NinseiEscrowFactory();
