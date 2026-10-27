@@ -221,6 +221,7 @@ jobs:
       # THE KEY IS PASSED THROUGH THE ENVIRONMENT, NOT THE COMMAND LINE, and the shell never echoes it: a key in
       # `ps` or in a trace is a leaked key. `--private-key` reads the variable at run time.
       - name: Deploy
+        id: deploy
         env:
           NETWORK: ${{ needs.prepare.outputs.network }}
           REGISTRY: ${{ needs.prepare.outputs.registry }}
@@ -244,6 +245,9 @@ jobs:
             echo "::error::RPC for $NETWORK answers chain $actual, expected $expected"
             exit 1
           fi
+          # THE CHECKED ID IS THE ONE THE LATER STEPS USE. A second `cast chain-id` after a successful broadcast
+          # could fail on a flaky RPC and leave the addresses unpublished; this value already passed.
+          echo "chain_id=$actual" >> "$GITHUB_OUTPUT"
           args=(--rpc-url "$rpc" --private-key "$DEPLOYER_PRIVATE_KEY")
           if [ "$BROADCAST" = "true" ]; then
             if [ -z "$ARBISCAN_API_KEY" ]; then echo "::error::ARBISCAN_API_KEY is not set: a broadcast is verified"; exit 1; fi
@@ -257,17 +261,16 @@ jobs:
         env:
           NETWORK: ${{ needs.prepare.outputs.network }}
           BROADCAST: ${{ needs.prepare.outputs.broadcast }}
-          SEPOLIA_RPC_URL: ${{ secrets.ARBITRUM_SEPOLIA_RPC_URL }}
-          MAINNET_RPC_URL: ${{ secrets.ARBITRUM_RPC_URL }}
+          CHAIN_ID: ${{ steps.deploy.outputs.chain_id }}
         run: |
           set -eu
           if [ "$BROADCAST" != "true" ]; then
             echo "dry run: Foundry wrote no broadcast file, so there are no addresses to name"
             exit 0
           fi
-          if [ "$NETWORK" = "arbitrum" ]; then rpc="$MAINNET_RPC_URL"; else rpc="$SEPOLIA_RPC_URL"; fi
-          # The same chain id that the deploy step checked, not a second hard-coded label.
-          chain=$(cast chain-id --rpc-url "$rpc")
+          # The same chain id that the deploy step checked, not a second RPC read and not a hard-coded label.
+          chain="$CHAIN_ID"
+          if [ -z "$chain" ]; then echo "::error::the deploy step did not report a chain id"; exit 1; fi
           run="broadcast/Deploy.s.sol/$chain/run-latest.json"
           if [ ! -f "$run" ]; then
             echo "::error::no broadcast file at $run"
@@ -309,10 +312,12 @@ jobs:
           COMMIT: ${{ github.sha }}
           SEPOLIA_RPC_URL: ${{ secrets.ARBITRUM_SEPOLIA_RPC_URL }}
           MAINNET_RPC_URL: ${{ secrets.ARBITRUM_RPC_URL }}
+          CHAIN_ID: ${{ steps.deploy.outputs.chain_id }}
         run: |
           set -eu
           if [ "$NETWORK" = "arbitrum" ]; then rpc="$MAINNET_RPC_URL"; else rpc="$SEPOLIA_RPC_URL"; fi
-          chain=$(cast chain-id --rpc-url "$rpc")
+          chain="$CHAIN_ID"
+          if [ -z "$chain" ]; then echo "::error::the deploy step did not report a chain id"; exit 1; fi
           run="broadcast/Deploy.s.sol/$chain/run-latest.json"
           if [ ! -f "$run" ]; then echo "::error::no broadcast file at $run"; exit 1; fi
           factory=$(node -e '

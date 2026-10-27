@@ -22,8 +22,8 @@ interface Vm {
 /// The script only replays the order from already-signed fields and checks that `predict` matched the created address.
 ///
 /// Environment variables (all required except FEE_RECIPIENT):
-///   FACTORY, REGISTRY, PROVIDER, QUOTE_KEY, LOCKER, CLAIMER, AMOUNT_WEI, READY_BY, T1,
-///   FEE_BPS, FEE_RECIPIENT, SALT, XMR_AMOUNT, SIG_R, SIG_S, SIG_V,
+///   FACTORY, REGISTRY, CASHIER, PROVIDER, QUOTE_KEY, LOCKER, CLAIMER, AMOUNT_WEI, READY_BY, T1,
+///   FEE_BPS, FEE_RECIPIENT, CLAIM_TIP, SALT, XMR_AMOUNT, SIG_R, SIG_S, SIG_V,
 ///   COMMIT_HALF_LOCKER, ED_POINT_LOCKER, ED_VIEW_POINT_LOCKER
 contract TestOrder {
     Vm private constant vm = Vm(address(uint160(uint256(keccak256("hevm cheat code")))));
@@ -32,6 +32,8 @@ contract TestOrder {
         q.provider = vm.envAddress("PROVIDER");
         q.quoteKey = vm.envAddress("QUOTE_KEY");
         q.registry = vm.envAddress("REGISTRY");
+        // THE CASHIER IS A SIGNED FIELD: a quote replayed without it has a different termsHash.
+        q.cashier = vm.envAddress("CASHIER");
         q.locker = vm.envAddress("LOCKER");
         q.claimer = vm.envAddress("CLAIMER");
         q.amount = vm.envUint("AMOUNT_WEI");
@@ -44,6 +46,8 @@ contract TestOrder {
         q.feeBps = vm.envUint("FEE_BPS");
         q.fee = q.amount * q.feeBps / 10000;
         q.feeRecipient = vm.envAddress("FEE_RECIPIENT");
+        // THE TIP IS A SIGNED FIELD: a claim replays this exact figure, and zero is not a substitute.
+        q.claimTip = vm.envUint("CLAIM_TIP");
         q.validUntil = uint64(vm.envUint("VALID_UNTIL"));
         q.nonce = vm.envUint("NONCE");
         // THE XMR SIDE OF THE DEAL (#110 step 3), in atomic units: part of the SIGNED set, so the order cannot be born
