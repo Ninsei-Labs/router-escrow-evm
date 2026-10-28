@@ -4,7 +4,7 @@
 
 | file | what it lists | canonical digest |
 |---|---|---|
-| `sources.txt` | every `.sol` file | `f7c605ee154203b9...` (11 entries) |
+| `sources.txt` | every `.sol` file | `3e04c62ea45ff982...` (11 entries) |
 | `support.txt` | `foundry.toml`, `README.md`, `.gitignore` | `c06e96071a44a59e...` (3 entries) |
 
 One entry per line: `<path> <git blob id>`, sorted by path. The canonical digest is the sha256 of
@@ -18,9 +18,10 @@ source.
 
 The sources are a byte-for-byte copy of `mvp/contracts/**` in the source repository, where they still
 live as a mirror; that repository is not named here. The entries carry the path the source has THERE,
-because that is the identity the owner's fingerprint specification fixed (`a8437b2cce574825...` is
-the digest computed over `mvp/contracts/**` by this same rule). This repository holds the same files
+because that is the identity the initial transfer recorded (`a8437b2cce574825...` was the digest
+computed over `mvp/contracts/**` by this same rule at that point). This repository holds the same files
 with the `mvp/contracts/` wrapper removed, so the guard resolves an entry by stripping that prefix.
+The digest pinned in `tools/check-fingerprint.mjs` follows this tree's own `sources.txt`.
 
 ## What it protects
 

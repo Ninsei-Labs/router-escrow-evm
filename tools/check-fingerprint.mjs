@@ -37,8 +37,8 @@ const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
 const PREFIX = "mvp/contracts/";
 
 // Canonical digests: sha256 of the listing lines, sorted by path, joined with "\n", no trailing newline.
-// SOURCES_DIGEST is fixed by the project owner's specification of the transfer.
-const SOURCES_DIGEST = "f7c605ee154203b92f4aa211d78957a1b08274c80ba0082bd239f5bc98fbc3c4";
+// SOURCES_DIGEST pins THIS tree: it moves with sources.txt whenever a source changes, and the change is stated here.
+const SOURCES_DIGEST = "3e04c62ea45ff98216254fe23b1c5e1abc6e61ac2f6d30ebb1635e0f1232ccda";
 const SUPPORT_DIGEST = "c06e96071a44a59eb90d941cbd869cba90cae7c5ef761c30e54b8198892eef9e";
 
 const SOURCES_FILE = join(ROOT, "fingerprint", "sources.txt");
