@@ -742,18 +742,22 @@ contract NinseiEscrow {
             );
         if (!okBalance || balanceReply.length != WORD_SIZE) revert BadToken();
         uint256 balance = abi.decode(balanceReply, (uint256));
-        if (balance == 0) revert NothingToRescue();
+        // Keep the token path in the same positive-branch form as the ETH rescue: the zero guard is exact, and no
+        // strict equality is needed to express it.
+        if (balance > 0) {
+            emit StrayRescued(token, _locker(), balance);
 
-        emit StrayRescued(token, _locker(), balance);
-
-        (bool okTransfer, bytes memory transferReply) =
-            token.call(
-                abi.encodeWithSelector(bytes4(0xa9059cbb), _locker(), balance) // transfer(address,uint256)
-            );
-        if (!okTransfer) revert TransferFailed();
-        if (transferReply.length != 0 && (transferReply.length < WORD_SIZE || !abi.decode(transferReply, (bool)))) {
-            revert TransferFailed();
+            (bool okTransfer, bytes memory transferReply) =
+                token.call(
+                    abi.encodeWithSelector(bytes4(0xa9059cbb), _locker(), balance) // transfer(address,uint256)
+                );
+            if (!okTransfer) revert TransferFailed();
+            if (transferReply.length != 0 && (transferReply.length < WORD_SIZE || !abi.decode(transferReply, (bool)))) {
+                revert TransferFailed();
+            }
+            return;
         }
+        revert NothingToRescue();
     }
 
     /// @notice The order conditions as a single hash: both sides compare them without retelling each other the fields.
