@@ -164,7 +164,7 @@ contract NinseiEscrow {
     // ============================================================================================
     // THE CLONE LAYOUT (issue #114). The factory writes the order conditions into the clone's runtime
     // code: after the 45-byte EIP-1167 proxy comes the ABI encoding of
-    // `(quote, sigR, sigS, sigV, commitHalfLocker, edPointLocker, edViewPointLocker)` - 25 words. The clone
+    // `(quote, sigR, sigS, sigV, commitHalfLocker, edPointLocker, edViewPointLocker)` - 26 words. The clone
     // reads them back by copying from its own code. There is no second copy of the conditions, and nothing
     // about them is written to storage.
     // ============================================================================================

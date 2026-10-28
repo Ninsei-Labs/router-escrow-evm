@@ -1,4 +1,4 @@
-mvp/contracts/NinseiEscrow.sol 365d0f1d98e6da7322c08f2e5d62430d4bd346bf
+mvp/contracts/NinseiEscrow.sol 16788d6fdd02d396966043e1072ca5c039597119
 mvp/contracts/NinseiEscrowFactory.sol 3ce20fe2fbb7e5a9750b6a325469784986a7db9e
 mvp/contracts/NinseiFeeVault.sol 1d089f3a97294467e1f3b01ad7e263da643a1f48
 mvp/contracts/NinseiMakerRegistry.sol 7ba4df66db230dca351ab3f3c5ee53d75029264a
