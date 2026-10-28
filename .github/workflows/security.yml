@@ -4,8 +4,9 @@ name: security
 # Foundry tree as source, Slither follows the compiled graph. Both run on every pull request and on main, and the same
 # workflow is called by the deploy job, so a deployment cannot start on a tree the analyzers have not seen.
 #
-# `fail-on: high` on purpose. Informational and low findings stay visible in the report/SARIF without turning every
-# run red; a high finding blocks. The design-level detectors that are always true here (a fixed recipient from signed
+# `fail-on: medium` on purpose. The lowest levels stay visible in the report/SARIF and in the job log without turning
+# every run red; a medium or high finding blocks. Aderyn 0.6 has only high and low, so its high count is the same
+# rule: low is the floor. The design-level detectors that are always true here (a fixed recipient from signed
 # terms, deadline timestamps, the low-s rule applied by hand) are excluded in slither.config.json, with the reason
 # written in foundry.toml, rather than being ignored one by one at each run.
 
@@ -35,16 +36,22 @@ jobs:
         with:
           version: v1.8.6
 
-      # THE REPORT IS SARIF, so the findings appear under Security -> Code scanning next to CodeQL. fail-on: high
-      # keeps a PR from merging on a high finding while the informational noise stays a report, not a red build.
+      # THE REPORT IS SARIF, so the findings appear under Security -> Code scanning next to CodeQL. fail-on: medium
+      # keeps every finding at or above medium from merging while the low and informational layers stay a report.
       - name: Run Slither
         uses: crytic/slither-action@v0.4.2
         with:
           target: .
-          fail-on: high
+          fail-on: medium
           sarif: slither.sarif
           slither-config: slither.config.json
           slither-args: --compile-force-framework foundry
+
+      # THE JOB LOG MUST CARRY THE FINDINGS, not only the artifact. This runs even when the step above failed on a
+      # finding, so a red run names the detector and the file:line without a download.
+      - name: Print the Slither findings
+        if: always()
+        run: node tools/security-report.mjs slither slither.sarif
 
       # CODE SCANNING NEEDS CODE SECURITY ON A PRIVATE REPOSITORY. Until that is enabled, the upload would fail the
       # whole job after Slither itself passed; the SARIF is kept as an artifact instead, and the upload starts working
@@ -91,15 +98,11 @@ jobs:
           aderyn . -o aderyn-report.json --skip-update-check
           aderyn . -o aderyn-report.md --no-snippets --skip-update-check
 
-      - name: Fail on a high Aderyn issue
-        run: |
-          set -eu
-          node -e '
-            const r = JSON.parse(require("node:fs").readFileSync("aderyn-report.json", "utf8"));
-            const high = Number(r.issue_count.high || 0), low = Number(r.issue_count.low || 0);
-            console.log(`Aderyn: ${high} high, ${low} low`);
-            if (high > 0) process.exit(1);
-          '
+      # THE GATE AND THE LOG ARE ONE STEP. Aderyn 0.6 has only high and low: low is the floor and is printed, a high
+      # issue exits non-zero. The report still uploads with `if: always()` below.
+      - name: Print and gate the Aderyn findings
+        if: always()
+        run: node tools/security-report.mjs aderyn aderyn-report.json
 
       # THE REPORT IS AN ARTIFACT EVEN WHEN THE GATE IS RED: a high finding must be readable without rerunning the
       # analyzer on a laptop, and the markdown names the detector and the line.

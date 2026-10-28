@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-pragma solidity ^0.8.24;
+pragma solidity 0.8.38;
 
 /// @title NinseiMakerRegistry - an open maker registry answering ONE question: whose quote key is this
 ///
@@ -97,6 +97,10 @@ contract NinseiMakerRegistry {
     /// the chain they give the signatures a domain of their own.
     string private constant DOMAIN_NAME = "NinseiMakerRegistry";
     string private constant DOMAIN_VERSION = "1";
+
+    /// @dev The two recovery ids accepted by `ecrecover`; `v` below this offset is the 0/1 convention.
+    uint8 private constant V_OFFSET = 27;
+    uint8 private constant V_ALTERNATE = 28;
 
     /// @notice Provider records.
     mapping(address => Record) private _records;
@@ -265,8 +269,8 @@ contract NinseiMakerRegistry {
         }
         if (uint256(s) > 0x7FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF5D576E7357A4501DDFE92F46681B20A0) return false;
         // Accept both conventions for `v` (0/1 and 27/28): the maker node and the wallet may hand over either.
-        if (v < 27) v += 27;
-        if (v != 27 && v != 28) return false;
+        if (v < V_OFFSET) v += V_OFFSET;
+        if (v != V_OFFSET && v != V_ALTERNATE) return false;
         return ecrecover(quoteKeyDigest(provider, key, nonce_), v, r, s) == key;
     }
 }
