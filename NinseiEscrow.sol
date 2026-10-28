@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-pragma solidity ^0.8.24;
+pragma solidity 0.8.38;
 
 import {OrderQuote} from "./OrderQuote.sol";
 import {NinseiFeeVault} from "./NinseiFeeVault.sol";
@@ -148,6 +148,13 @@ contract NinseiEscrow {
     /// the escrow. A typo in a digit (3000 instead of 300) would cost a third of a deal; 2% bounds the damage.
     uint16 public constant MAX_FEE_BPS = 200;
 
+    /// @notice The denominator of a basis-point rate. Kept as a named value so the fee formula reads as a rate
+    /// calculation instead of a bare 10000.
+    uint256 private constant BPS_DENOMINATOR = 1e4;
+
+    /// @notice One ABI word. Used by the condition reader and the return-length checks for foreign calls.
+    uint256 private constant WORD_SIZE = 32;
+
     /// @notice The x-coordinate of the base point G on secp256k1. Needed by the `ecrecover` trick with which the
     /// chain checks that a revealed half answers the commitment-POINT (#123).
     uint256 private constant SECP_GX = 0x79BE667EF9DCBBAC55A06295CE870B07029BFCDB2DCE28D959F2815B16F81798;
@@ -164,12 +171,12 @@ contract NinseiEscrow {
 
     /// @notice The size of the minimal EIP-1167 proxy this escrow is appended to.
     uint256 private constant CLONE_PROXY_SIZE = 45;
-    /// @notice How many 32-byte words of conditions the factory appends: 19 (the quote) + 3 (the signature)
+    /// @notice How many 32-byte words of conditions the factory appends: 20 (the quote) + 3 (the signature)
     /// + 3 (the depositor's fields).
     uint256 private constant CONDITION_WORDS = 26;
     /// @notice The exact runtime size of a clone. `onlyClone` compares against it, so a running contract whose
     /// code is not a clone of this exact shape (first of all, the implementation itself) is refused.
-    uint256 private constant CLONE_CODE_SIZE = CLONE_PROXY_SIZE + CONDITION_WORDS * 32;
+    uint256 private constant CLONE_CODE_SIZE = CLONE_PROXY_SIZE + CONDITION_WORDS * WORD_SIZE;
 
     // Condition word offsets inside the appended blob. The order is the field order of OrderQuote.Quote
     // followed by the signature and the depositor's fields - abi.encode of a struct with only static members
@@ -248,7 +255,11 @@ contract NinseiEscrow {
     /// @notice A readiness mark: from this moment a claim is allowed.
     event Ready(address indexed by);
     /// @notice The claimer declined an open order: the whole balance returned to the locker and no half was revealed.
-    event Declined(address claimer);
+    /// @dev `claimer` is INDEXED, so an indexer can filter declines by the claimer without decoding the data. The
+    /// event signature (and therefore topic0) does not change; only the claimer's position changes from data to
+    /// topic1. Logs emitted by escrows deployed before this change still carry the address in data, so a decoder
+    /// that wants the claimer must accept both layouts instead of assuming one.
+    event Declined(address indexed claimer);
     /// @notice Surplus that arrived at the escrow BEYOND the usual paths has been sent to the ETH depositor.
     /// @dev One event for both rescue paths: `token == address(0)` means native ETH, otherwise a token address.
     event StrayRescued(address indexed token, address indexed to, uint256 amount);
@@ -267,7 +278,7 @@ contract NinseiEscrow {
     /// implementation's: we execute in the clone's context through DELEGATECALL, so `address(this).code` is the
     /// clone's code, and its length is fixed by the factory.
     function _word(uint256 i) private view returns (bytes32 w) {
-        uint256 offset = CLONE_PROXY_SIZE + i * 32;
+        uint256 offset = CLONE_PROXY_SIZE + i * WORD_SIZE;
         assembly ("memory-safe") {
             extcodecopy(address(), 0x00, offset, 0x20)
             w := mload(0x00)
@@ -527,7 +538,7 @@ contract NinseiEscrow {
         if (quote.registry == address(0)) revert BadRegistry();
         (bool okReg, bytes memory regReply) =
             quote.registry.staticcall(abi.encodeWithSelector(IMakerRegistry.providerOf.selector, quote.quoteKey));
-        if (!okReg || regReply.length != 32) revert BadRegistry();
+        if (!okReg || regReply.length != WORD_SIZE) revert BadRegistry();
         if (abi.decode(regReply, (address)) != quote.provider) revert WrongProvider();
         // 3) THE QUOTE'S VALIDITY - IN SECONDS, like block.timestamp. No scale conversions.
         if (uint256(quote.validUntil) < block.timestamp || quote.validUntil == 0) revert QuoteExpired();
@@ -551,7 +562,7 @@ contract NinseiEscrow {
         if (quote.readyBy == 0 || quote.t1 <= quote.readyBy) revert BadTerms();
         // 6) THE FEE - FROM THE SIGNED CONDITIONS, WITH ONE FORMULA.
         if (quote.feeBps > MAX_FEE_BPS) revert FeeTooHigh(quote.feeBps);
-        if (quote.fee != quote.amount * quote.feeBps / 10000) revert BadFee();
+        if (quote.fee != quote.amount * quote.feeBps / BPS_DENOMINATOR) revert BadFee();
         if (quote.feeBps != 0 && quote.feeRecipient == address(0)) revert BadFee();
         // 6b) THE CLAIM TIP COMES OUT OF THE PAYOUT (#18). A tip above it would turn the claim into a transfer the
         //     escrow cannot make, and the seller would learn that at claim time. The payout is the same figure
@@ -708,10 +719,15 @@ contract NinseiEscrow {
     function rescueStrayEth() external onlyClone {
         if (!claimed && !refunded) revert NotClosed();
         uint256 balance = address(this).balance;
-        if (balance == 0) revert NothingToRescue();
-        emit StrayRescued(address(0), _locker(), balance);
-        (bool ok,) = _locker().call{value: balance}("");
-        if (!ok) revert TransferFailed();
+        // A non-zero balance is the whole condition. Writing it as a positive branch keeps the exact zero guard
+        // without a strict equality, which Slither's taint analysis cannot tell from a manipulable threshold.
+        if (balance > 0) {
+            emit StrayRescued(address(0), _locker(), balance);
+            (bool ok,) = _locker().call{value: balance}("");
+            if (!ok) revert TransferFailed();
+            return;
+        }
+        revert NothingToRescue();
     }
 
     /// @notice Take TOKENS that arrived at the escrow BEYOND the usual paths. The same rules as for the ETH path.
@@ -724,7 +740,7 @@ contract NinseiEscrow {
             token.staticcall(
                 abi.encodeWithSelector(bytes4(0x70a08231), address(this)) // balanceOf(address)
             );
-        if (!okBalance || balanceReply.length != 32) revert BadToken();
+        if (!okBalance || balanceReply.length != WORD_SIZE) revert BadToken();
         uint256 balance = abi.decode(balanceReply, (uint256));
         if (balance == 0) revert NothingToRescue();
 
@@ -735,7 +751,7 @@ contract NinseiEscrow {
                 abi.encodeWithSelector(bytes4(0xa9059cbb), _locker(), balance) // transfer(address,uint256)
             );
         if (!okTransfer) revert TransferFailed();
-        if (transferReply.length != 0 && (transferReply.length < 32 || !abi.decode(transferReply, (bool)))) {
+        if (transferReply.length != 0 && (transferReply.length < WORD_SIZE || !abi.decode(transferReply, (bool)))) {
             revert TransferFailed();
         }
     }

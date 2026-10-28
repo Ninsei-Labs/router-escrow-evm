@@ -134,7 +134,7 @@ contract TokenWithoutTransfer {
 contract NinseiEscrowTest {
     Vm private constant vm = Vm(address(uint160(uint256(keccak256("hevm cheat code")))));
     /// @dev A mirror of `NinseiEscrow.Declined`, emitted in a test to pin that the escrow emits it.
-    event Declined(address claimer);
+    event Declined(address indexed claimer);
 
     /// @dev The provider's (maker's) wallet: also the quote signer in the solo case. The key is the same as in
     /// tools/check-quote-eip712.mjs, so the vector from there is checked here too.
@@ -1136,7 +1136,7 @@ contract NinseiEscrowTest {
         NinseiEscrow escrow = fundedBuy(FEE_BPS, FEE_TO);
         uint256 lockerBefore = LOCKER.balance;
         vm.prank(providerAddr()); // in a buy the claimer is the provider
-        vm.expectEmit(false, false, false, true);
+        vm.expectEmit(true, false, false, false);
         emit Declined(providerAddr());
         escrow.decline();
         require(escrow.refunded(), "a decline must set refunded");
