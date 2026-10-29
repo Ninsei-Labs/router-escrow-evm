@@ -28,12 +28,34 @@ contract FuzzRegistry {
     }
 }
 
+/// @dev A contract whose only job is to force ETH into the escrow, as `selfdestruct` can.
+contract FuzzStraySender {
+    function forceSend(address payable target) external payable {
+        selfdestruct(target);
+    }
+}
+
+/// @dev The smallest ERC-20 surface `rescueToken` uses: `balanceOf` and `transfer`.
+contract FuzzToken {
+    mapping(address => uint256) public balanceOf;
+
+    function mint(address to, uint256 amount) external {
+        balanceOf[to] += amount;
+    }
+
+    function transfer(address to, uint256 amount) external returns (bool) {
+        balanceOf[msg.sender] -= amount;
+        balanceOf[to] += amount;
+        return true;
+    }
+}
+
 /// @title EscrowFuzzHarness - the state machine the deep fuzzers drive
 ///
 /// WHAT IT IS. One funded BUY order, owned by this contract as the locker, with the provider as the claimer.
-/// The harness exposes the real public entry points (`markReady`, `claim`, `refund`, `decline`, `rescueStrayEth`)
-/// and the fuzzers call them in any order. Every call goes to the real factory, the real clone and the real
-/// cashier: no mock of the money path.
+/// The harness exposes the real public entry points (`markReady`, `claim`, `refund`, `decline`, `rescueStrayEth`,
+/// `rescueToken`, `withdraw` and a second `initialize`) and the fuzzers call them in any order. Every call goes
+/// to the real factory, the real clone and the real cashier: no mock of the money path.
 ///
 /// WHY A BUY. The provider must sign the quote, and the locker must be `msg.sender` of `createOrderAndFund`.
 /// In a buy those are different parties: the provider signs (its key is fixed here) and this harness funds the
@@ -49,10 +71,12 @@ contract EscrowFuzzHarness {
     uint256 private constant PROVIDER_KEY = 0xA11CE;
     uint256 private constant SECP_GX = 0x79BE667EF9DCBBAC55A06295CE870B07029BFCDB2DCE28D959F2815B16F81798;
     uint256 private constant SECP_N = 0xFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFEBAAEDCE6AF48A03BBFD25E8CD0364141;
+    address private constant FEE_RECIPIENT = address(0xFEE);
 
     address public provider;
     NinseiEscrowFactory public factory;
     NinseiFeeVault public vault;
+    FuzzToken public strayToken;
     FuzzRegistry public registry;
     NinseiEscrow public escrow;
 
@@ -76,6 +100,7 @@ contract EscrowFuzzHarness {
         registry.setProviderOf(provider, provider);
         factory = new NinseiEscrowFactory();
         vault = new NinseiFeeVault();
+        strayToken = new FuzzToken();
 
         readyBy = uint64(block.timestamp + 1 days);
         t1 = uint64(block.timestamp + 2 days);
@@ -97,7 +122,7 @@ contract EscrowFuzzHarness {
             chainId: block.chainid,
             feeBps: feeBps,
             fee: fee,
-            feeRecipient: address(0xFEE),
+            feeRecipient: FEE_RECIPIENT,
             validUntil: uint64(block.timestamp + 365 days),
             nonce: 1,
             xmrAmount: 1e12,
@@ -157,6 +182,34 @@ contract EscrowFuzzHarness {
         try escrow.rescueStrayEth() {} catch {}
     }
 
+    /// @dev The fee recipient withdraws its credit. Before a claim there is nothing to withdraw and the call reverts.
+    function vaultWithdrawAction() external {
+        VM.prank(FEE_RECIPIENT);
+        try vault.withdraw() {} catch {}
+    }
+
+    /// @dev Force ETH into a closed escrow, then rescue it to the locker. Before closing the action is a no-op.
+    function strayEthAction() external {
+        if (!escrow.claimed() && !escrow.refunded()) return;
+        uint256 value = 0.0001 ether;
+        if (address(this).balance < value) return;
+        new FuzzStraySender().forceSend{value: value}(payable(address(escrow)));
+        try escrow.rescueStrayEth() {} catch {}
+    }
+
+    /// @dev Give a closed escrow a token balance, then rescue the token to the locker.
+    function strayTokenAction() external {
+        if (!escrow.claimed() && !escrow.refunded()) return;
+        strayToken.mint(address(escrow), 1 ether);
+        try escrow.rescueToken(address(strayToken)) {} catch {}
+    }
+
+    /// @dev The birth guard: a second initialize must stop at AlreadyInitialized, not at DirectCall.
+    function reinitializeAction() external {
+        VM.prank(address(factory));
+        try escrow.initialize() {} catch {}
+    }
+
     // ---------------------------------------------------------------- the properties
     // Echidna reads the `echidna_` prefix; Medusa reads `property_`. They are aliases of one body.
 
@@ -177,18 +230,19 @@ contract EscrowFuzzHarness {
         return escrow.claimTip() <= payout;
     }
 
-    /// @notice No ETH is created or destroyed: escrow + vault credit + provider + this harness is constant.
+    /// @notice No ETH is created or destroyed: escrow + vault credit + fee recipient + provider + harness is constant.
     function echidna_eth_is_conserved() public view returns (bool) {
-        uint256 total =
-            address(escrow).balance + vault.balanceOf(address(0xFEE)) + provider.balance + address(this).balance;
+        uint256 total = address(escrow).balance + vault.balanceOf(FEE_RECIPIENT) + FEE_RECIPIENT.balance
+            + provider.balance + address(this).balance;
         return total == setUpBalance;
     }
 
-    /// @notice The fee reaches the vault only on a claim, and exactly once.
+    /// @notice The fee reaches the vault only on a claim, and exactly once. Withdrawal moves the credit to the
+    /// recipient, so both places count as the same fee.
     function echidna_fee_only_after_claim() public view returns (bool) {
-        uint256 credited = vault.balanceOf(address(0xFEE));
-        if (escrow.claimed()) return credited == fee;
-        return credited == 0;
+        uint256 held = vault.balanceOf(FEE_RECIPIENT) + FEE_RECIPIENT.balance;
+        if (escrow.claimed()) return held == fee;
+        return held == 0;
     }
 
     /// @notice The provider receives the payout once, on a claim, and nothing otherwise.
