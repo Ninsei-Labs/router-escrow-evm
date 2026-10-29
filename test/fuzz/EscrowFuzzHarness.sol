@@ -13,6 +13,7 @@ interface IFuzzVm {
     function prank(address who) external;
     function sign(uint256 privateKey, bytes32 digest) external returns (uint8 v, bytes32 r, bytes32 s);
     function addr(uint256 privateKey) external returns (address);
+    function etch(address who, bytes calldata code) external;
 }
 
 /// @dev The registry stand-in: the escrow only asks whose key this is.
@@ -50,6 +51,20 @@ contract FuzzToken {
     }
 }
 
+/// @dev The same surface, but its transfer always reports failure. `rescueToken` must refuse it and keep the
+/// token in the escrow rather than pretend the rescue worked.
+contract FuzzBadToken {
+    mapping(address => uint256) public balanceOf;
+
+    function mint(address to, uint256 amount) external {
+        balanceOf[to] += amount;
+    }
+
+    function transfer(address, uint256) external pure returns (bool) {
+        return false;
+    }
+}
+
 /// @title EscrowFuzzHarness - the state machine the deep fuzzers drive
 ///
 /// WHAT IT IS. One funded BUY order, owned by this contract as the locker, with the provider as the claimer.
@@ -77,8 +92,15 @@ contract EscrowFuzzHarness {
     NinseiEscrowFactory public factory;
     NinseiFeeVault public vault;
     FuzzToken public strayToken;
+    FuzzBadToken public badToken;
     FuzzRegistry public registry;
     NinseiEscrow public escrow;
+
+    OrderQuote.Quote public orderQuote;
+    bytes32 public quoteSigR;
+    bytes32 public quoteSigS;
+    uint8 public quoteSigV;
+    bool public rejectRefund;
 
     bytes32 public halfClaimer = keccak256("nin sei fuzz claimer half");
     bytes32 public halfLocker = keccak256("nin sei fuzz locker half");
@@ -101,6 +123,7 @@ contract EscrowFuzzHarness {
         factory = new NinseiEscrowFactory();
         vault = new NinseiFeeVault();
         strayToken = new FuzzToken();
+        badToken = new FuzzBadToken();
 
         readyBy = uint64(block.timestamp + 1 days);
         t1 = uint64(block.timestamp + 2 days);
@@ -131,6 +154,10 @@ contract EscrowFuzzHarness {
 
         (uint8 v, bytes32 r, bytes32 s) =
             VM.sign(PROVIDER_KEY, OrderQuote.digest(quote, address(factory), block.chainid));
+        orderQuote = quote;
+        quoteSigR = r;
+        quoteSigS = s;
+        quoteSigV = v;
         escrow = NinseiEscrow(
             payable(factory.createOrderAndFund{value: deposit}(
                     quote, r, s, v, _commit(halfLocker), bytes32(uint256(2)), bytes32(uint256(3))
@@ -143,13 +170,32 @@ contract EscrowFuzzHarness {
     /// @dev Only the escrow may send ETH here. The fuzzer would otherwise treat a bare transfer as an action
     /// and change the balance the conservation property measures.
     receive() external payable {
-        require(msg.sender == address(escrow), "only the escrow");
+        require(msg.sender == address(escrow) && !rejectRefund, "only the escrow");
     }
 
     /// @dev The same check the escrow runs: the address of `half.G`, without curve arithmetic.
     function _commit(bytes32 half) private pure returns (bytes32) {
         address pointAddress = ecrecover(0, 27, bytes32(SECP_GX), bytes32(mulmod(uint256(half), SECP_GX, SECP_N)));
         return bytes32(uint256(uint160(pointAddress)));
+    }
+
+    /// @dev The same runtime shape the factory deploys: the 45-byte proxy followed by the ABI-encoded conditions.
+    /// Used only to create a clone with deliberately bad terms for the `BadTerms` branch.
+    function _cloneRuntime(
+        OrderQuote.Quote memory quote,
+        bytes32 sigR,
+        bytes32 sigS,
+        uint8 sigV,
+        bytes32 commitHalfLocker,
+        bytes32 edPointLocker,
+        bytes32 edViewPointLocker
+    ) private view returns (bytes memory) {
+        bytes memory proxy = abi.encodePacked(
+            hex"363d3d373d3d3d363d73", factory.implementation(), hex"5af43d82803e903d91602b57fd5bf3"
+        );
+        return abi.encodePacked(
+            proxy, abi.encode(quote, sigR, sigS, sigV, commitHalfLocker, edPointLocker, edViewPointLocker)
+        );
     }
 
     /// @dev The claimer marks the order ready while it is still before `readyBy`.
@@ -210,6 +256,32 @@ contract EscrowFuzzHarness {
         try escrow.initialize() {} catch {}
     }
 
+    /// @dev A token whose transfer returns false must keep the rescue from looking successful.
+    function badTokenAction() external {
+        if (!escrow.claimed() && !escrow.refunded()) return;
+        badToken.mint(address(escrow), 1 ether);
+        try escrow.rescueToken(address(badToken)) {} catch {}
+    }
+
+    /// @dev Make the locker refuse the refund for one call, so the escrow's TransferFailed branch runs.
+    function rejectRefundAction() external {
+        if (escrow.claimed() || escrow.refunded()) return;
+        VM.warp(uint256(t1) + 1);
+        rejectRefund = true;
+        try escrow.refund(halfLocker) {} catch {}
+        rejectRefund = false;
+    }
+
+    /// @dev A signed clone with an empty claimer commitment must stop at BadTerms in initialize().
+    function badTermsAction() external {
+        OrderQuote.Quote memory bad = orderQuote;
+        bad.commitHalfClaimer = bytes32(0);
+        (uint8 v, bytes32 r, bytes32 s) = VM.sign(PROVIDER_KEY, OrderQuote.digest(bad, address(this), block.chainid));
+        address target = address(0xBADC0DE);
+        VM.etch(target, _cloneRuntime(bad, r, s, v, _commit(halfLocker), bytes32(uint256(2)), bytes32(uint256(3))));
+        try NinseiEscrow(payable(target)).initialize() {} catch {}
+    }
+
     // ---------------------------------------------------------------- the properties
     // Echidna reads the `echidna_` prefix; Medusa reads `property_`. They are aliases of one body.
 
@@ -258,6 +330,34 @@ contract EscrowFuzzHarness {
     function echidna_locker_made_whole() public view returns (bool) {
         if (!escrow.refunded()) return true;
         return address(this).balance == setUpBalance;
+    }
+
+    /// @notice The read surface used by clients and the watchtower. Reading it is not a money path, but the deep
+    /// fuzzers should still execute these getters instead of leaving their source lines untouched.
+    function echidna_surface_reads() public view returns (bool) {
+        escrow.provider();
+        escrow.quoteKey();
+        escrow.registry();
+        escrow.locker();
+        escrow.commitHalfClaimer();
+        escrow.feeBps();
+        escrow.feeRecipient();
+        escrow.nonce();
+        escrow.revealedHalf();
+        escrow.revealedByClaimer();
+        escrow.termsHash();
+        escrow.status();
+        factory.implementation();
+        factory.implementationCodeHash();
+        factory.DOMAIN_SEPARATOR();
+        factory.predict(
+            orderQuote, quoteSigR, quoteSigS, quoteSigV, _commit(halfLocker), bytes32(uint256(2)), bytes32(uint256(3))
+        );
+        return true;
+    }
+
+    function property_surface_reads() external view returns (bool) {
+        return echidna_surface_reads();
     }
 
     function property_outcomes_are_exclusive() external view returns (bool) {
