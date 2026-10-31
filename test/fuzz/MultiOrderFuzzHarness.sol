@@ -1,0 +1,262 @@
+// SPDX-License-Identifier: MIT
+pragma solidity ^0.8.24;
+
+import {OrderQuote} from "../../OrderQuote.sol";
+import {NinseiEscrow} from "../../NinseiEscrow.sol";
+import {NinseiEscrowFactory} from "../../NinseiEscrowFactory.sol";
+import {NinseiFeeVault} from "../../NinseiFeeVault.sol";
+
+interface IMultiFuzzVm {
+    function deal(address who, uint256 amount) external;
+    function warp(uint256 timestamp) external;
+    function prank(address who) external;
+    function sign(uint256 privateKey, bytes32 digest) external returns (uint8 v, bytes32 r, bytes32 s);
+    function addr(uint256 privateKey) external returns (address);
+}
+
+contract MultiFuzzRegistry {
+    mapping(address => address) private _providerOf;
+
+    function setProviderOf(address key, address provider) external {
+        _providerOf[key] = provider;
+    }
+
+    function providerOf(address key) external view returns (address) {
+        return _providerOf[key];
+    }
+}
+
+/// @title MultiOrderFuzzHarness - three independent orders under one factory and one cashier
+/// @notice The single-order harness proves one deal's lifecycle. This one puts three orders in the same
+///         factory and the same fee vault and asks the properties that only several orders can break:
+///         one order's claim, refund or decline must not move another order's balance or status, the vault
+///         must stay equal to the sum of its credits, and `termsHash`/`predict` must not change after birth.
+contract MultiOrderFuzzHarness {
+    IMultiFuzzVm private constant VM = IMultiFuzzVm(0x7109709ECfa91a80626fF3989D68f67F5b1DD12D);
+
+    uint256 private constant PROVIDER_KEY = 0xA11CE;
+    uint256 private constant SECP_GX = 0x79BE667EF9DCBBAC55A06295CE870B07029BFCDB2DCE28D959F2815B16F81798;
+    uint256 private constant SECP_N = 0xFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFEBAAEDCE6AF48A03BBFD25E8CD0364141;
+
+    struct Order {
+        OrderQuote.Quote quote;
+        bytes32 sigR;
+        bytes32 sigS;
+        uint8 sigV;
+        bytes32 commitLocker;
+        NinseiEscrow escrow;
+        address predicted;
+        bytes32 termsHash;
+        bool claimed;
+    }
+
+    address public provider;
+    NinseiEscrowFactory public factory;
+    NinseiFeeVault public vault;
+    MultiFuzzRegistry public registry;
+
+    bytes32 public halfClaimer = keccak256("multi fuzz claimer half");
+    bytes32 public halfLocker = keccak256("multi fuzz locker half");
+    uint256 public readyBy;
+    uint256 public t1;
+
+    Order[] private orders;
+
+    constructor() payable {
+        VM.deal(address(this), 100 ether);
+        provider = VM.addr(PROVIDER_KEY);
+        registry = new MultiFuzzRegistry();
+        registry.setProviderOf(provider, provider);
+        factory = new NinseiEscrowFactory();
+        vault = new NinseiFeeVault();
+        readyBy = block.timestamp + 1 days;
+        t1 = block.timestamp + 2 days;
+
+        _makeOrder(1 ether, 100, address(0xFEE1), 1);
+        _makeOrder(2 ether, 50, address(0xFEE2), 2);
+        _makeOrder(0.5 ether, 200, address(0xFEE3), 3);
+    }
+
+    function _makeOrder(uint256 amount, uint256 feeBps, address feeRecipient, uint256 nonce) private {
+        Order storage o = orders.push();
+        o.quote = _quote(amount, feeBps, feeRecipient, nonce);
+        (o.sigV, o.sigR, o.sigS) = VM.sign(PROVIDER_KEY, OrderQuote.digest(o.quote, address(factory), block.chainid));
+        o.commitLocker = _commit(halfLocker);
+        o.predicted = factory.predict(o.quote, o.sigR, o.sigS, o.sigV, o.commitLocker, _point(nonce), _view(nonce));
+        o.escrow = NinseiEscrow(
+            payable(factory.createOrderAndFund{value: amount + o.quote.fee}(
+                    o.quote, o.sigR, o.sigS, o.sigV, o.commitLocker, _point(nonce), _view(nonce)
+                ))
+        );
+        o.termsHash = o.escrow.termsHash();
+    }
+
+    function _quote(uint256 amount, uint256 feeBps, address feeRecipient, uint256 nonce)
+        private
+        view
+        returns (OrderQuote.Quote memory)
+    {
+        return OrderQuote.Quote({
+            provider: provider,
+            quoteKey: provider,
+            registry: address(registry),
+            cashier: address(vault),
+            locker: address(this),
+            claimer: provider,
+            amount: amount,
+            readyBy: uint64(readyBy),
+            t1: uint64(t1),
+            salt: keccak256(abi.encode("multi fuzz order", nonce)),
+            commitHalfClaimer: _commit(halfClaimer),
+            edPointClaimer: bytes32(uint256(1)),
+            chainId: block.chainid,
+            feeBps: feeBps,
+            fee: (amount * feeBps) / 10_000,
+            feeRecipient: feeRecipient,
+            validUntil: uint64(block.timestamp + 365 days),
+            nonce: nonce,
+            xmrAmount: 1e12,
+            claimTip: 0.001 ether
+        });
+    }
+
+    function _point(uint256 nonce) private pure returns (bytes32) {
+        return bytes32(uint256(10 + nonce));
+    }
+
+    function _view(uint256 nonce) private pure returns (bytes32) {
+        return bytes32(uint256(20 + nonce));
+    }
+
+    function _commit(bytes32 half) private pure returns (bytes32) {
+        address pointAddress = ecrecover(0, 27, bytes32(SECP_GX), bytes32(mulmod(uint256(half), SECP_GX, SECP_N)));
+        return bytes32(uint256(uint160(pointAddress)));
+    }
+
+    function count() external view returns (uint256) {
+        return orders.length;
+    }
+
+    function escrowAt(uint256 i) public view returns (NinseiEscrow) {
+        require(i < orders.length, "order index");
+        return orders[i].escrow;
+    }
+
+    receive() external payable {
+        for (uint256 i = 0; i < orders.length; i++) {
+            if (msg.sender == address(orders[i].escrow)) return;
+        }
+        revert("only an escrow");
+    }
+
+    // ACTIONS: EACH ONE NAMES THE ORDER IT TOUCHES.
+
+    function markReadyAction(uint256 i) external {
+        if (i >= orders.length) return;
+        VM.warp(readyBy - 1);
+        try orders[i].escrow.markReady() {} catch {}
+    }
+
+    function claimAction(uint256 i) external {
+        if (i >= orders.length) return;
+        VM.warp(readyBy + 1);
+        try orders[i].escrow.claim(halfClaimer) {} catch {}
+        if (orders[i].escrow.claimed()) orders[i].claimed = true;
+    }
+
+    function refundAction(uint256 i) external {
+        if (i >= orders.length) return;
+        VM.warp(t1 + 1);
+        try orders[i].escrow.refund(halfLocker) {} catch {}
+    }
+
+    function declineAction(uint256 i) external {
+        if (i >= orders.length) return;
+        VM.warp(readyBy - 1);
+        VM.prank(provider);
+        try orders[i].escrow.decline() {} catch {}
+    }
+
+    function withdrawAction(uint256 i) external {
+        if (i >= orders.length) return;
+        VM.prank(orders[i].quote.feeRecipient);
+        try vault.withdraw() {} catch {}
+    }
+
+    // PROPERTIES
+
+    function property_outcomes_are_exclusive() external view returns (bool) {
+        for (uint256 i = 0; i < orders.length; i++) {
+            (,, bool refunded,) = orders[i].escrow.status();
+            if (orders[i].escrow.claimed() && refunded) return false;
+        }
+        return true;
+    }
+
+    function property_closed_order_is_empty() external view returns (bool) {
+        for (uint256 i = 0; i < orders.length; i++) {
+            (,, bool refunded, uint256 balance) = orders[i].escrow.status();
+            if ((orders[i].escrow.claimed() || refunded) && balance != 0) return false;
+        }
+        return true;
+    }
+
+    function property_open_order_holds_its_deposit() external view returns (bool) {
+        for (uint256 i = 0; i < orders.length; i++) {
+            (bool funded, bool isClaimed, bool isRefunded, uint256 balance) = orders[i].escrow.status();
+            uint256 deposit = orders[i].quote.amount + orders[i].quote.fee;
+            if (funded && !isClaimed && !isRefunded && balance != deposit) return false;
+        }
+        return true;
+    }
+
+    function property_terms_hash_never_moves() external view returns (bool) {
+        for (uint256 i = 0; i < orders.length; i++) {
+            if (orders[i].escrow.termsHash() != orders[i].termsHash) return false;
+        }
+        return true;
+    }
+
+    function property_predict_matches_birth() external view returns (bool) {
+        for (uint256 i = 0; i < orders.length; i++) {
+            Order storage o = orders[i];
+            if (
+                factory.predict(
+                        o.quote, o.sigR, o.sigS, o.sigV, o.commitLocker, _point(o.quote.nonce), _view(o.quote.nonce)
+                    ) != o.predicted
+            ) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    function property_vault_is_solvent() external view returns (bool) {
+        uint256 sum = 0;
+        for (uint256 i = 0; i < orders.length; i++) {
+            sum += vault.balanceOf(orders[i].quote.feeRecipient);
+        }
+        return address(vault).balance == sum;
+    }
+
+    function property_credit_is_per_claimed_order() external view returns (bool) {
+        for (uint256 i = 0; i < orders.length; i++) {
+            address recipient = orders[i].quote.feeRecipient;
+            uint256 expected = 0;
+            for (uint256 j = 0; j < orders.length; j++) {
+                if (orders[j].claimed && orders[j].quote.feeRecipient == recipient) expected += orders[j].quote.fee;
+            }
+            if (vault.balanceOf(recipient) != expected) return false;
+        }
+        return true;
+    }
+
+    function property_orders_are_distinct() external view returns (bool) {
+        for (uint256 i = 0; i < orders.length; i++) {
+            for (uint256 j = i + 1; j < orders.length; j++) {
+                if (address(orders[i].escrow) == address(orders[j].escrow)) return false;
+            }
+        }
+        return true;
+    }
+}
