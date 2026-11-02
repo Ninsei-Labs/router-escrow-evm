@@ -35,7 +35,7 @@ jobs:
       # was fixed; a nightly toolchain can change compilation, cheatcode behaviour or output without a commit.
       - uses: foundry-rs/foundry-toolchain@v1
         with:
-          version: v1.8.7
+          version: v1.9.0
 
       - uses: actions/setup-python@v7
         with:
@@ -82,7 +82,7 @@ jobs:
 
       - uses: foundry-rs/foundry-toolchain@v1
         with:
-          version: v1.8.7
+          version: v1.9.0
 
       - uses: actions/setup-python@v7
         with:
