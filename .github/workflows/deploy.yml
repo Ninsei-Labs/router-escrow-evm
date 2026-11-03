@@ -279,16 +279,11 @@ jobs:
           args=(--rpc-url "$rpc" --private-key "$DEPLOYER_PRIVATE_KEY")
           if [ "$BROADCAST" = "true" ]; then
             if [ -z "$ARBISCAN_API_KEY" ]; then echo "::error::ARBISCAN_API_KEY is not set: a broadcast is verified"; exit 1; fi
-            # ARBISCAN CAN STAY PENDING LONGER THAN THE FOUNDRY DEFAULT. The default is five checks five
-            # seconds apart; a new deployment often needs minutes. Foundry retries each contract separately,
-            # so the whole script gets a hard 30-minute wall as well as a 15-second poll interval.
-            args+=(--broadcast --verify --etherscan-api-key "$ARBISCAN_API_KEY" --retries 120 --delay 15)
+            # BROADCAST FIRST, VERIFY LATER. Verification must not be able to stop the address manifest:
+            # a fresh Arbiscan deployment can stay pending for minutes after the contracts are on chain.
+            args+=(--broadcast)
           fi
-          if [ "$BROADCAST" = "true" ]; then
-            timeout --kill-after=30s 1800s env DEPLOY_REGISTRY="$REGISTRY" forge script script/Deploy.s.sol "${args[@]}"
-          else
-            DEPLOY_REGISTRY="$REGISTRY" forge script script/Deploy.s.sol "${args[@]}"
-          fi
+          DEPLOY_REGISTRY="$REGISTRY" forge script script/Deploy.s.sol "${args[@]}"
 
       # THE ADDRESSES COME FROM THE BROADCAST FILE, NOT FROM THE LOG TEXT. The file is written by Foundry and holds
       # the chain id, the transaction hashes and every created contract; parsing prose would break on a format change.
@@ -394,11 +389,76 @@ jobs:
           delete-branch: false
 
       - name: Keep the addresses
+        if: always()
         uses: actions/upload-artifact@v7
         with:
           name: deployment-${{ needs.prepare.outputs.network }}
+          if-no-files-found: warn
           path: |
             deployment-addresses.md
             deployment-addresses.json
             deployments/
             broadcast/Deploy.s.sol/**/run-latest.json
+
+      # VERIFY AFTER THE ADDRESSES ARE PUBLISHED. A pending Arbiscan result must not hide a factory that is
+      # already live. Foundry retries each contract separately, so the whole check gets a hard 30-minute wall;
+      # this step still fails the release when a source does not verify.
+      - name: Verify the deployed sources
+        if: needs.prepare.outputs.broadcast == 'true'
+        env:
+          NETWORK: ${{ needs.prepare.outputs.network }}
+          CHAIN_ID: ${{ steps.deploy.outputs.chain_id }}
+          SEPOLIA_RPC_URL: ${{ secrets.ARBITRUM_SEPOLIA_RPC_URL }}
+          MAINNET_RPC_URL: ${{ secrets.ARBITRUM_RPC_URL }}
+          ARBISCAN_API_KEY: ${{ secrets.ARBISCAN_API_KEY }}
+        run: |
+          set -eu
+          if [ -z "$CHAIN_ID" ]; then echo "::error::the deploy step did not report a chain id"; exit 1; fi
+          chain="$CHAIN_ID"
+          if [ "$NETWORK" = "arbitrum" ]; then rpc="$MAINNET_RPC_URL"; else rpc="$SEPOLIA_RPC_URL"; fi
+          run="broadcast/Deploy.s.sol/$chain/run-latest.json"
+          if [ ! -f "$run" ]; then echo "::error::no broadcast file at $run"; exit 1; fi
+          factory=$(node -e '
+            const j = JSON.parse(require("node:fs").readFileSync(process.argv[1], "utf8"));
+            const t = (j.transactions || []).find((x) => x.contractName === "NinseiEscrowFactory" && x.contractAddress);
+            if (!t) { console.error("no factory in the broadcast file"); process.exit(1); }
+            process.stdout.write(t.contractAddress);
+          ' "$run")
+          implementation=$(cast call "$factory" "implementation()(address)" --rpc-url "$rpc" | tr -d "[:space:]")
+          pairs=$(node - "$run" <<'NODE'
+          const { readFileSync } = require("node:fs");
+          const run = JSON.parse(readFileSync(process.argv[2], "utf8"));
+          for (const t of run.transactions || []) {
+            if (t.transactionType === "CREATE" && t.contractName && t.contractAddress) {
+              console.log(t.contractName + " " + t.contractAddress);
+            }
+          }
+          NODE
+          )
+          pairs=$(printf '%s\n%s\n' "$pairs" "NinseiEscrow $implementation")
+          deadline=$((SECONDS + 1800))
+          failed=0
+          while read -r name address; do
+            [ -n "$name" ] || continue
+            [ -n "$address" ] || continue
+            if [ ! -f "$name.sol" ]; then
+              echo "::error::no source file for $name"
+              failed=1
+              continue
+            fi
+            remaining=$((deadline - SECONDS))
+            if [ "$remaining" -le 0 ]; then
+              echo "::error::the 30-minute verification wall expired before $name"
+              failed=1
+              break
+            fi
+            echo "Verifying $name at $address ($remaining seconds left in the wall)"
+            if ! timeout --kill-after=30s "${remaining}s" forge verify-contract "$address" "$name.sol:$name" \
+              --chain "$chain" --etherscan-api-key "$ARBISCAN_API_KEY" --watch --retries 120 --delay 15; then
+              failed=1
+            fi
+          done <<< "$pairs"
+          if [ "$failed" -ne 0 ]; then
+            echo "::error::source verification did not complete; the addresses above are already published"
+            exit 1
+          fi
