@@ -149,7 +149,10 @@ contract EscrowFuzzHarness {
             validUntil: uint64(block.timestamp + 365 days),
             nonce: 1,
             xmrAmount: 1e12,
-            claimTip: claimTip
+            claimTip: claimTip,
+            commitHalfLocker: _commit(halfLocker),
+            edPointLocker: bytes32(uint256(2)),
+            edViewPointLocker: bytes32(uint256(3))
         });
 
         (uint8 v, bytes32 r, bytes32 s) =
@@ -158,11 +161,7 @@ contract EscrowFuzzHarness {
         quoteSigR = r;
         quoteSigS = s;
         quoteSigV = v;
-        escrow = NinseiEscrow(
-            payable(factory.createOrderAndFund{value: deposit}(
-                    quote, r, s, v, _commit(halfLocker), bytes32(uint256(2)), bytes32(uint256(3))
-                ))
-        );
+        escrow = NinseiEscrow(payable(factory.createOrderAndFund{value: deposit}(quote, r, s, v)));
         // The harness must be able to receive the refund, exactly as a user's wallet would.
         setUpBalance = address(this).balance + deposit;
     }
@@ -350,9 +349,7 @@ contract EscrowFuzzHarness {
         factory.implementation();
         factory.implementationCodeHash();
         factory.DOMAIN_SEPARATOR();
-        factory.predict(
-            orderQuote, quoteSigR, quoteSigS, quoteSigV, _commit(halfLocker), bytes32(uint256(2)), bytes32(uint256(3))
-        );
+        factory.predict(orderQuote, quoteSigR, quoteSigS, quoteSigV);
         return true;
     }
 

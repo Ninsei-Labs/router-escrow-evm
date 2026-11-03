@@ -254,6 +254,11 @@ contract NinseiEscrowTest {
         // In the tests the exact value is irrelevant - what matters is that it is inside the digest (see
         // testXmrAmountIsBoundIntoTheDigest).
         q.xmrAmount = XMR_AMOUNT;
+        // THE DEPOSITOR'S FIELDS ARE PART OF THE SIGNED QUOTE. Tests that need another commitment set them before
+        // signing (createWith does); the default is the funded-buy locker commitment.
+        q.commitHalfLocker = commitOf(HALF_LOCKER);
+        q.edPointLocker = PT_LOCKER;
+        q.edViewPointLocker = PT_VIEW_LOCKER;
     }
 
     /// @dev A BUY: the provider takes the ETH (they are `claimer`), the user deposits (they are `locker`).
@@ -299,27 +304,28 @@ contract NinseiEscrowTest {
     /// factory must be the quoted `locker` (the factory's own check). The helper impersonates the quote's locker
     /// and funds it, so a test need not carry the depositor's private key. The escrow at birth sets
     /// verifyingContract = the factory address, hence the signature is made under the FACTORY's domain.
-    function createSigned(OrderQuote.Quote memory q, bytes32 r, bytes32 s, uint8 v, bytes32 cHL, uint256 value)
+    function createSigned(OrderQuote.Quote memory q, bytes32 r, bytes32 s, uint8 v, bytes32, uint256 value)
         private
         returns (NinseiEscrow)
     {
         address l = q.locker;
         vm.deal(l, value);
         vm.prank(l);
-        address escrow = factory.createOrderAndFund{value: value}(q, r, s, v, cHL, PT_LOCKER, PT_VIEW_LOCKER);
+        // The quote already names the depositor's fields; the old side arguments are gone.
+        address escrow = factory.createOrderAndFund{value: value}(q, r, s, v);
         return NinseiEscrow(payable(escrow));
     }
 
     /// @dev The same, with the refusal caught: `try` needs the factory call directly inside it, so the wrapper
     /// is its own function rather than `try createSigned(...)`.
-    function tryCreateSigned(OrderQuote.Quote memory q, bytes32 r, bytes32 s, uint8 v, bytes32 cHL, uint256 value)
+    function tryCreateSigned(OrderQuote.Quote memory q, bytes32 r, bytes32 s, uint8 v, bytes32, uint256 value)
         private
         returns (bool succeeded)
     {
         address l = q.locker;
         vm.deal(l, value);
         vm.prank(l);
-        try factory.createOrderAndFund{value: value}(q, r, s, v, cHL, PT_LOCKER, PT_VIEW_LOCKER) returns (address) {
+        try factory.createOrderAndFund{value: value}(q, r, s, v) returns (address) {
             succeeded = true;
         } catch {
             succeeded = false;
@@ -327,11 +333,17 @@ contract NinseiEscrowTest {
     }
 
     function createWith(OrderQuote.Quote memory q, bytes32 cHL, uint256 value) private returns (NinseiEscrow) {
+        q.commitHalfLocker = cHL;
+        q.edPointLocker = PT_LOCKER;
+        q.edViewPointLocker = PT_VIEW_LOCKER;
         (bytes32 r, bytes32 s, uint8 v) = signFor(q, address(factory));
         return createSigned(q, r, s, v, cHL, value);
     }
 
     function tryCreate(OrderQuote.Quote memory q, bytes32 cHL, uint256 value) private returns (bool succeeded) {
+        q.commitHalfLocker = cHL;
+        q.edPointLocker = PT_LOCKER;
+        q.edViewPointLocker = PT_VIEW_LOCKER;
         (bytes32 r, bytes32 s, uint8 v) = signFor(q, address(factory));
         return tryCreateSigned(q, r, s, v, cHL, value);
     }
@@ -386,23 +398,58 @@ contract NinseiEscrowTest {
             validUntil: 1758000000,
             nonce: 123456789,
             xmrAmount: 500000000000,
-            claimTip: 0
+            claimTip: 0,
+            commitHalfLocker: 0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa,
+            edPointLocker: 0xcccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc,
+            edViewPointLocker: 0xeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee
         });
         address vectorFactory = 0x1111111111111111111111111111111111111111;
         // RECOMPUTED WHEN claimTip JOINED THE SIGNED SET (#18): the field set changed, so the digest changed - the vector
         // was recomputed with viem rather than "supposed to stay the same".
-        bytes32 want = 0x7ec87cc2bd8f274c806b999e269b2da4b5bcbbd093e6b6789fe6a28bde780ad8;
+        bytes32 want = 0x1ca0ecda8b9997b67821c1a03a5548428149b625f1bd753d01cbb138c3358ede;
         bytes32 got = OrderQuote.digest(q, vectorFactory, 421614);
         require(got == want, "the contract digest must match the viem-computed vector");
 
         // A signature from ANOTHER library (viem) must recover to the wallet address.
-        bytes32 r = 0xdfa0033b9555981ef615a1030ed9fe95225e9b73a27ce5f7fd62308f5d88fb58;
-        bytes32 s = 0x0002f4f098b0774609922d760a0d2e0195257b6c9c1a6ce538cd607edc7c49e5;
-        uint8 v = 28;
+        bytes32 r = 0x45df6a52e154021f9e91b33cf93c19c85f66039656eb2fb5643b417b14ef5434;
+        bytes32 s = 0x344fff6b76ec238b8ffce095224c6d0c19b33f18a69edce28d4831a77a6a52ec;
+        uint8 v = 27;
         require(
             OrderQuote.recover(q, vectorFactory, 421614, r, s, v) == 0x70997970C51812dc3A010C7d01b50e0d17dc79C8,
             "the vector signature must recover to the wallet address"
         );
+    }
+
+    /// @dev THE LOCKER'S THREE FIELDS ARE PART OF THE SIGNED QUOTE. They used to travel beside it, so one
+    /// signature could authorize a decoy escrow. A changed field must change the digest, and the signature made
+    /// for the original quote must not recover for the changed one.
+    function testLockerFieldsArePartOfTheSignedQuote() public {
+        OrderQuote.Quote memory q = buyQuote(AMOUNT, 0, FEE_TO);
+        q.commitHalfLocker = commitOf(HALF_LOCKER);
+        q.edPointLocker = PT_LOCKER;
+        q.edViewPointLocker = PT_VIEW_LOCKER;
+        OrderQuote.Quote memory decoy = buyQuote(AMOUNT, 0, FEE_TO);
+        decoy.commitHalfLocker = q.commitHalfLocker;
+        decoy.edPointLocker = keccak256("decoy locker point");
+        decoy.edViewPointLocker = q.edViewPointLocker;
+
+        bytes32 original = OrderQuote.digest(q, address(factory), block.chainid);
+        bytes32 changed = OrderQuote.digest(decoy, address(factory), block.chainid);
+        require(original != changed, "changing a locker field must change the signed digest");
+        (bytes32 r, bytes32 s, uint8 v) = signFor(q, address(factory));
+        require(
+            OrderQuote.recover(q, address(factory), block.chainid, r, s, v) == providerAddr(),
+            "the original locker fields must recover to the provider"
+        );
+        require(
+            OrderQuote.recover(decoy, address(factory), block.chainid, r, s, v) != providerAddr(),
+            "the same signature must not authorize different locker fields"
+        );
+
+        NinseiEscrow escrow = createWith(q, q.commitHalfLocker, AMOUNT);
+        require(escrow.commitHalfLocker() == q.commitHalfLocker, "the quote's half commitment must be stored");
+        require(escrow.edPointLocker() == q.edPointLocker, "the quote's locker point must be stored");
+        require(escrow.edViewPointLocker() == q.edViewPointLocker, "the quote's view point must be stored");
     }
 
     /// @dev THE XMR AMOUNT IS PART OF THE SIGNED SET (#110 step 3). One atomic unit apart must give a different digest,
@@ -1859,7 +1906,7 @@ contract NinseiEscrowTest {
 
         vm.deal(address(this), AMOUNT);
         vm.recordLogs();
-        freshFactory.createOrderAndFund{value: AMOUNT}(q, r, s, v, commitOf(HALF_LOCKER), PT_LOCKER, PT_VIEW_LOCKER);
+        freshFactory.createOrderAndFund{value: AMOUNT}(q, r, s, v);
 
         Vm.Log[] memory logs = vm.getRecordedLogs();
         bytes32 topic = keccak256(
@@ -1902,11 +1949,9 @@ contract NinseiEscrowTest {
         // A SIGNATURE UNDER THE FACTORY'S DOMAIN: the escrow takes verifyingContract = msg.sender, that is, the factory address.
         (bytes32 r, bytes32 s, uint8 v) = signFor(q, address(freshFactory));
 
-        address predicted = freshFactory.predict(q, r, s, v, commitOf(HALF_LOCKER), PT_LOCKER, PT_VIEW_LOCKER);
+        address predicted = freshFactory.predict(q, r, s, v);
         vm.deal(address(this), AMOUNT);
-        address created = freshFactory.createOrderAndFund{value: AMOUNT}(
-            q, r, s, v, commitOf(HALF_LOCKER), PT_LOCKER, PT_VIEW_LOCKER
-        );
+        address created = freshFactory.createOrderAndFund{value: AMOUNT}(q, r, s, v);
         require(created == predicted, "predict must match createOrderAndFund");
 
         NinseiEscrow escrow = NinseiEscrow(payable(created));
@@ -1925,9 +1970,7 @@ contract NinseiEscrowTest {
         (bytes32 r, bytes32 s, uint8 v) = sign(q);
         vm.deal(address(this), AMOUNT);
         bool fails;
-        try freshFactory.createOrderAndFund{value: AMOUNT}(
-            q, r, s, v, commitOf(HALF_LOCKER), PT_LOCKER, PT_VIEW_LOCKER
-        ) {
+        try freshFactory.createOrderAndFund{value: AMOUNT}(q, r, s, v) {
             fails = false;
         } catch {
             fails = true;
@@ -1941,7 +1984,7 @@ contract NinseiEscrowTest {
         q.locker = address(this);
         (bytes32 r, bytes32 s, uint8 v) = sign(q);
         bool fails;
-        try freshFactory.createOrderAndFund(q, r, s, v, commitOf(HALF_LOCKER), PT_LOCKER, PT_VIEW_LOCKER) {
+        try freshFactory.createOrderAndFund(q, r, s, v) {
             fails = false;
         } catch {
             fails = true;
@@ -1956,10 +1999,8 @@ contract NinseiEscrowTest {
         q.salt = keccak256("order-3");
         (bytes32 r, bytes32 s, uint8 v) = signFor(q, address(freshFactory));
         vm.deal(address(this), AMOUNT * 2);
-        address first = freshFactory.createOrderAndFund{value: AMOUNT}(
-            q, r, s, v, commitOf(HALF_LOCKER), PT_LOCKER, PT_VIEW_LOCKER
-        );
-        address same = freshFactory.predict(q, r, s, v, commitOf(HALF_LOCKER), PT_LOCKER, PT_VIEW_LOCKER);
+        address first = freshFactory.createOrderAndFund{value: AMOUNT}(q, r, s, v);
+        address same = freshFactory.predict(q, r, s, v);
         require(first == same, "the same terms give the same address");
         require(NinseiEscrow(payable(first)).termsHash() != bytes32(0), "terms must be non-zero");
     }
@@ -1982,9 +2023,7 @@ contract NinseiEscrowTest {
         q.cashier = address(otherVault);
         (bytes32 r, bytes32 s, uint8 v) = signFor(q, address(freshFactory));
         vm.deal(address(this), AMOUNT);
-        address created = freshFactory.createOrderAndFund{value: AMOUNT}(
-            q, r, s, v, commitOf(HALF_LOCKER), PT_LOCKER, PT_VIEW_LOCKER
-        );
+        address created = freshFactory.createOrderAndFund{value: AMOUNT}(q, r, s, v);
         NinseiEscrow escrow = NinseiEscrow(payable(created));
         require(escrow.cashier() == address(otherVault), "the quote's cashier must be stored");
 
@@ -2020,16 +2059,13 @@ contract NinseiEscrowTest {
         q.salt = keccak256("order-4");
         (bytes32 r, bytes32 s, uint8 v) = signFor(q, address(freshFactory));
         vm.deal(address(this), AMOUNT * 2);
-        address first = freshFactory.createOrderAndFund{value: AMOUNT}(
-            q, r, s, v, commitOf(HALF_LOCKER), PT_LOCKER, PT_VIEW_LOCKER
-        );
+        address first = freshFactory.createOrderAndFund{value: AMOUNT}(q, r, s, v);
         OrderQuote.Quote memory q2 = buyQuote(AMOUNT, 0, FEE_TO);
         q2.locker = address(this);
         q2.salt = keccak256("order-5");
+        q2.edPointLocker = keccak256("other-point");
         (bytes32 r2, bytes32 s2, uint8 v2) = signFor(q2, address(freshFactory));
-        address other = freshFactory.createOrderAndFund{value: AMOUNT}(
-            q2, r2, s2, v2, commitOf(HALF_LOCKER), keccak256("other-point"), PT_VIEW_LOCKER
-        );
+        address other = freshFactory.createOrderAndFund{value: AMOUNT}(q2, r2, s2, v2);
         require(first != other, "different points must give different addresses");
         require(
             NinseiEscrow(payable(first)).termsHash() != NinseiEscrow(payable(other)).termsHash(),
@@ -2196,17 +2232,9 @@ contract NinseiEscrowTest {
         (bytes32 br, bytes32 bs, uint8 bv) = signFor(b, address(factory));
         vm.deal(LOCKER, 3 * AMOUNT);
         vm.prank(LOCKER);
-        NinseiEscrow ea = NinseiEscrow(
-            payable(factory.createOrderAndFund{value: AMOUNT}(
-                    a, ar, as_, av, commitOf(HALF_LOCKER), PT_LOCKER, PT_VIEW_LOCKER
-                ))
-        );
+        NinseiEscrow ea = NinseiEscrow(payable(factory.createOrderAndFund{value: AMOUNT}(a, ar, as_, av)));
         vm.prank(LOCKER);
-        NinseiEscrow eb = NinseiEscrow(
-            payable(factory.createOrderAndFund{value: 2 * AMOUNT}(
-                    b, br, bs, bv, commitOf(HALF_LOCKER), PT_LOCKER, PT_VIEW_LOCKER
-                ))
-        );
+        NinseiEscrow eb = NinseiEscrow(payable(factory.createOrderAndFund{value: 2 * AMOUNT}(b, br, bs, bv)));
         require(address(ea) != address(eb), "two orders must live at two addresses");
         require(ea.amount() == AMOUNT && eb.amount() == 2 * AMOUNT, "each clone must carry its own terms");
 
@@ -2279,7 +2307,7 @@ contract NinseiEscrowTest {
         (bytes32 r, bytes32 s, uint8 v) = signFor(q, address(factory));
         vm.deal(address(this), AMOUNT);
         bool fails;
-        try factory.createOrderAndFund{value: AMOUNT}(q, r, s, v, commitOf(HALF_LOCKER), PT_LOCKER, PT_VIEW_LOCKER) {
+        try factory.createOrderAndFund{value: AMOUNT}(q, r, s, v) {
             fails = false;
         } catch {
             fails = true;
@@ -2297,7 +2325,7 @@ contract NinseiEscrowTest {
         (bytes32 r, bytes32 s, uint8 v) = signFor(q, address(factory));
         vm.deal(address(this), AMOUNT);
         bool fails;
-        try factory.createOrderAndFund{value: AMOUNT}(q, r, s, v, commitOf(HALF_LOCKER), PT_LOCKER, PT_VIEW_LOCKER) {
+        try factory.createOrderAndFund{value: AMOUNT}(q, r, s, v) {
             fails = false;
         } catch {
             fails = true;
@@ -2324,8 +2352,7 @@ contract NinseiEscrowTest {
         q.salt = keccak256("shape");
         (bytes32 r, bytes32 s, uint8 v) = signFor(q, address(factory));
         vm.deal(address(this), AMOUNT);
-        address clone =
-            factory.createOrderAndFund{value: AMOUNT}(q, r, s, v, commitOf(HALF_LOCKER), PT_LOCKER, PT_VIEW_LOCKER);
+        address clone = factory.createOrderAndFund{value: AMOUNT}(q, r, s, v);
         bytes memory code = clone.code;
         require(code.length == 877, "a clone must be 45 proxy bytes plus 26 condition words");
         require(
@@ -2354,7 +2381,7 @@ contract NinseiEscrowTest {
         q.salt = keccak256("gas-single");
         (bytes32 r, bytes32 s, uint8 v) = signFor(q, address(factory));
         vm.deal(address(this), AMOUNT);
-        factory.createOrderAndFund{value: AMOUNT}(q, r, s, v, commitOf(HALF_LOCKER), PT_LOCKER, PT_VIEW_LOCKER);
+        factory.createOrderAndFund{value: AMOUNT}(q, r, s, v);
     }
 
     /// @dev THE THREE NUMBERS THE ISSUE ASKS TO COMPARE: createOrderAndFund, markReady, claim - one order, one call each.
@@ -2366,11 +2393,7 @@ contract NinseiEscrowTest {
         vm.deal(address(this), AMOUNT);
 
         uint256 g0 = gasleft();
-        NinseiEscrow escrow = NinseiEscrow(
-            payable(factory.createOrderAndFund{value: AMOUNT}(
-                    q, r, s, v, commitOf(HALF_LOCKER), PT_LOCKER, PT_VIEW_LOCKER
-                ))
-        );
+        NinseiEscrow escrow = NinseiEscrow(payable(factory.createOrderAndFund{value: AMOUNT}(q, r, s, v)));
         emit GasMeasured("createOrderAndFund", g0 - gasleft());
 
         g0 = gasleft();

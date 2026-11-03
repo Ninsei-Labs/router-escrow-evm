@@ -92,27 +92,23 @@ contract NinseiEscrowFactory {
 
     /// @dev THERE ARE NO FUNCTIONS HERE THAT DO NOT MOVE MONEY: along with `fund()` the escrow lost its way to fill an
     /// empty shell, so `createOrder` (without money) is gone - it would create a shell that nothing could fill.
-    function createOrderAndFund(
-        OrderQuote.Quote calldata quote,
-        bytes32 sigR,
-        bytes32 sigS,
-        uint8 sigV,
-        bytes32 commitHalfLocker,
-        bytes32 edPointLocker,
-        bytes32 edViewPointLocker
-    ) external payable returns (address escrow) {
+    function createOrderAndFund(OrderQuote.Quote calldata quote, bytes32 sigR, bytes32 sigS, uint8 sigV)
+        external
+        payable
+        returns (address escrow)
+    {
         if (msg.value == 0) revert NothingToFund();
         if (quote.locker != msg.sender) revert NotLocker();
-        escrow = _create(quote, sigR, sigS, sigV, commitHalfLocker, edPointLocker, edViewPointLocker);
+        escrow = _create(quote, sigR, sigS, sigV);
         emit OrderCreated(
             escrow,
             quote.locker,
             quote.claimer,
-            commitHalfLocker,
+            quote.commitHalfLocker,
             quote.commitHalfClaimer,
-            edPointLocker,
+            quote.edPointLocker,
             quote.edPointClaimer,
-            edViewPointLocker,
+            quote.edViewPointLocker,
             quote.amount,
             quote.xmrAmount,
             quote.readyBy,
@@ -129,18 +125,12 @@ contract NinseiEscrowFactory {
     /// the quote's own salt - exactly the shape the former full-contract creation used. The signature is inside the
     /// init code (the escrow verifies it at birth), so the prediction is computed with the SAME signature that will
     /// be submitted.
-    function predict(
-        OrderQuote.Quote calldata quote,
-        bytes32 sigR,
-        bytes32 sigS,
-        uint8 sigV,
-        bytes32 commitHalfLocker,
-        bytes32 edPointLocker,
-        bytes32 edViewPointLocker
-    ) external view returns (address) {
-        bytes32 initCodeHash = keccak256(
-            _cloneInitCode(quote, sigR, sigS, sigV, commitHalfLocker, edPointLocker, edViewPointLocker)
-        );
+    function predict(OrderQuote.Quote calldata quote, bytes32 sigR, bytes32 sigS, uint8 sigV)
+        external
+        view
+        returns (address)
+    {
+        bytes32 initCodeHash = keccak256(_cloneInitCode(quote, sigR, sigS, sigV));
         return
             address(
                 uint160(uint256(keccak256(abi.encodePacked(bytes1(0xff), address(this), quote.salt, initCodeHash))))
@@ -150,23 +140,17 @@ contract NinseiEscrowFactory {
     /// @dev The common birth of the escrow: the implementation checks, then CREATE2 of the clone,
     /// then `initialize` in the SAME transaction (there is no window in which a clone exists without conditions).
     /// The conditions are inside the init code; the cashier comes in the quote, not as an argument.
-    function _create(
-        OrderQuote.Quote calldata quote,
-        bytes32 sigR,
-        bytes32 sigS,
-        uint8 sigV,
-        bytes32 commitHalfLocker,
-        bytes32 edPointLocker,
-        bytes32 edViewPointLocker
-    ) private returns (address escrow) {
+    function _create(OrderQuote.Quote calldata quote, bytes32 sigR, bytes32 sigS, uint8 sigV)
+        private
+        returns (address escrow)
+    {
         // CORRECTION 2 (issue #114): the implementation must be present AND be the canonical one. Both checks run
         // before any money moves and before any code is deployed.
         address impl = implementation;
         if (impl.code.length == 0) revert ImplementationHasNoCode();
         if (impl.codehash != implementationCodeHash) revert ImplementationCodeMismatch();
 
-        bytes memory initCode =
-            _cloneInitCode(quote, sigR, sigS, sigV, commitHalfLocker, edPointLocker, edViewPointLocker);
+        bytes memory initCode = _cloneInitCode(quote, sigR, sigS, sigV);
         bytes32 salt = quote.salt;
         assembly ("memory-safe") {
             escrow := create2(0, add(initCode, 0x20), mload(initCode), salt)
@@ -180,21 +164,15 @@ contract NinseiEscrowFactory {
     ///   1. an 11-byte prologue that returns `runtimeLen` bytes of runtime, starting at code offset 0x0b:
     ///      `3d 61<len> 80 60 0b 3d 39 81 f3` (RETURNDATASIZE/PUSH2 len/DUP1/PUSH1 0x0b/RETURNDATASIZE/CODECOPY/DUP2/RETURN);
     ///   2. the 45-byte EIP-1167 minimal proxy `363d3d373d3d3d363d73<impl>5af43d82803e903d91602b57fd5bf3`;
-    ///   3. the conditions: `abi.encode(quote, sigR, sigS, sigV, commitHalfLocker, edPointLocker, edViewPointLocker)`.
+    ///   3. the conditions: `abi.encode(quote, sigR, sigS, sigV)`.
     /// The clone's runtime is thus `proxy || conditions` (45 + 832 = 877 bytes), and the escrow reads a condition
     /// as a 32-byte word copied from its own code - never from storage.
-    function _cloneInitCode(
-        OrderQuote.Quote calldata quote,
-        bytes32 sigR,
-        bytes32 sigS,
-        uint8 sigV,
-        bytes32 commitHalfLocker,
-        bytes32 edPointLocker,
-        bytes32 edViewPointLocker
-    ) private view returns (bytes memory) {
-        bytes memory conditions = abi.encode(
-            quote, sigR, sigS, sigV, commitHalfLocker, edPointLocker, edViewPointLocker
-        );
+    function _cloneInitCode(OrderQuote.Quote calldata quote, bytes32 sigR, bytes32 sigS, uint8 sigV)
+        private
+        view
+        returns (bytes memory)
+    {
+        bytes memory conditions = abi.encode(quote, sigR, sigS, sigV);
         // The proxy prefix is a fixed 45-byte blob.
         // aderyn-fp-next-line(abi-encode-packed-hash-collision)
         bytes memory proxy = abi.encodePacked(

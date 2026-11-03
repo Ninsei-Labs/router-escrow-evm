@@ -53,6 +53,9 @@ contract TestOrder {
         // THE XMR SIDE OF THE DEAL (#110 step 3), in atomic units: part of the SIGNED set, so the order cannot be born
         // with an XMR amount other than the one the provider signed.
         q.xmrAmount = vm.envUint("XMR_AMOUNT");
+        q.commitHalfLocker = vm.envBytes32("COMMIT_HALF_LOCKER");
+        q.edPointLocker = vm.envBytes32("ED_POINT_LOCKER");
+        q.edViewPointLocker = vm.envBytes32("ED_VIEW_POINT_LOCKER");
     }
 
     function run() external returns (address escrowAddress, address predicted) {
@@ -61,9 +64,6 @@ contract TestOrder {
         bytes32 sigR = vm.envBytes32("SIG_R");
         bytes32 sigS = vm.envBytes32("SIG_S");
         uint8 sigV = uint8(vm.envUint("SIG_V"));
-        bytes32 commitHalfLocker = vm.envBytes32("COMMIT_HALF_LOCKER");
-        bytes32 edPointLocker = vm.envBytes32("ED_POINT_LOCKER");
-        bytes32 edViewPointLocker = vm.envBytes32("ED_VIEW_POINT_LOCKER");
 
         // THE SIGNATURE IS CHECKED HERE IN ADVANCE: the factory address for the domain is its own address, so recovery
         // before sending says the escrow will accept this same quote. A bad field is found BEFORE the transaction.
@@ -72,16 +72,14 @@ contract TestOrder {
             "the supplied signature does not recover to QUOTE_KEY for this factory"
         );
 
-        predicted = factory.predict(q, sigR, sigS, sigV, commitHalfLocker, edPointLocker, edViewPointLocker);
+        predicted = factory.predict(q, sigR, sigS, sigV);
         // THE DEPOSIT AMOUNT FOLLOWS FROM THE DIRECTION: a buy (the provider takes the ETH) requires `amount + fee`
         // (the customer-locker pays the fee on top), a sell (the provider deposits) requires exactly `amount`.
         bool feeOnTop = (q.claimer == q.provider);
         uint256 need = feeOnTop ? q.amount + q.fee : q.amount;
 
         vm.startBroadcast();
-        escrowAddress = factory.createOrderAndFund{value: need}(
-            q, sigR, sigS, sigV, commitHalfLocker, edPointLocker, edViewPointLocker
-        );
+        escrowAddress = factory.createOrderAndFund{value: need}(q, sigR, sigS, sigV);
         vm.stopBroadcast();
         require(escrowAddress == predicted, "escrow address mismatch: predict() and createOrderAndFund() disagree");
         NinseiEscrow escrow = NinseiEscrow(payable(escrowAddress));
