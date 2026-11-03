@@ -29,7 +29,7 @@ interface IFeeVault {
 /// live in the code: it keeps `createOrderAndFund` cheap while keeping every getter a getter.
 ///
 /// THE ADDRESS IS STILL THE CONDITIONS. The clone is created with CREATE2, and the conditions (the quote, the
-/// signature, the depositor's three fields) are part of the init code - exactly as they were part of the full
+/// signature, and the depositor's three fields inside the quote) are part of the init code - exactly as they were part of the full
 /// contract's init code before. `predict` therefore keeps working, and two different conditions still give two
 /// different addresses.
 ///

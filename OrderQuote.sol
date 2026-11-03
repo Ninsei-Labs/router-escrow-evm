@@ -16,7 +16,8 @@ pragma solidity 0.8.38;
 ///
 /// WHAT IS BOUND BY THE CONTRACT, NOT BY MEMORY. The EIP-712 domain (chainId + factory address), the provider
 /// address, the quote-key address, the registry address, the order conditions (locker, claimer, amount, deadlines,
-/// salt, the claimer's commitment and point), the fee (rate, value in wei, recipient), the quote's validity and the nonce.
+/// salt, the claimer's commitment and point, the depositor's half commitment and two Monero points), the fee (rate,
+/// value in wei, recipient), the quote's validity and the nonce.
 ///
 /// THE SIGNATURE ON THE WIRE IS 65 bytes r || s || v, v in {27, 28}; the escrow receives it as THREE WORDS (r, s, v)
 /// rather than as bytes: static arguments drag no offset into the init-code abi encoding, so the order address
@@ -72,7 +73,7 @@ library OrderQuote {
         "uint256 chainId,uint256 feeBps,uint256 fee,address feeRecipient,uint64 validUntil,uint256 nonce,uint256 xmrAmount,"
         "uint256 claimTip,bytes32 commitHalfLocker,bytes32 edPointLocker,bytes32 edViewPointLocker)"
     );
-    /// @dev The domain name and version are part of the quote protocol v6.
+    /// @dev The domain name and version are part of the quote protocol.
     string internal constant DOMAIN_NAME = "NinseiEscrowFactory";
     string internal constant DOMAIN_VERSION = "1";
 

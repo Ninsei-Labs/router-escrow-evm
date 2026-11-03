@@ -175,7 +175,7 @@ jobs:
       - name: Set up Node
         uses: actions/setup-node@v7
         with:
-          node-version: '22.x'
+          node-version: '24.22.1'
 
       - name: Install Foundry v1.9.0
         uses: foundry-rs/foundry-toolchain@v1
@@ -215,8 +215,35 @@ jobs:
               console.error("DEPLOY_PR_TOKEN has no write access to the repository");
               process.exit(1);
             }
-            console.log("DEPLOY_PR_TOKEN can push");
+            console.log("DEPLOY_PR_TOKEN can read and has the user role to push");
           ' "$RUNNER_TEMP/repository.json"
+          # THE USER ROLE IS NOT THE TOKEN SCOPE. A read-only PAT still sees `permissions.push: true` here,
+          # because that field describes the account, not the credential. Probe the two writes the manifest PR
+          # needs: an unreferenced blob (Contents: write) and a deliberately invalid pull request (Pull requests:
+          # write; 422 is the expected answer, 403 means the permission is absent).
+          blob_code=$(curl -sS -o "$RUNNER_TEMP/blob.json" -w '%{http_code}' -X POST \
+            -H "Authorization: Bearer $TOKEN" -H "Accept: application/vnd.github+json" \
+            -H "Content-Type: application/json" \
+            "https://api.github.com/repos/${{ github.repository }}/git/blobs" \
+            -d '{"content":"","encoding":"utf-8"}')
+          if [ "$blob_code" != "201" ]; then
+            echo "::error::DEPLOY_PR_TOKEN cannot write contents (HTTP $blob_code)"
+            exit 1
+          fi
+          pr_code=$(curl -sS -o "$RUNNER_TEMP/preflight-pr.json" -w '%{http_code}' -X POST \
+            -H "Authorization: Bearer $TOKEN" -H "Accept: application/vnd.github+json" \
+            -H "Content-Type: application/json" \
+            "https://api.github.com/repos/${{ github.repository }}/pulls" \
+            -d '{"title":"token preflight","head":"__ninsei_token_preflight__","base":"main"}')
+          if [ "$pr_code" = "403" ] || [ "$pr_code" = "401" ]; then
+            echo "::error::DEPLOY_PR_TOKEN cannot open pull requests (HTTP $pr_code)"
+            exit 1
+          fi
+          if [ "$pr_code" != "422" ]; then
+            echo "::error::the pull-request preflight answered HTTP $pr_code, expected 422 for a missing ref"
+            exit 1
+          fi
+          echo "DEPLOY_PR_TOKEN can write contents and open pull requests"
 
       # THE KEY IS PASSED THROUGH THE ENVIRONMENT, NOT THE COMMAND LINE, and the shell never echoes it: a key in
       # `ps` or in a trace is a leaked key. `--private-key` reads the variable at run time.
@@ -329,6 +356,16 @@ jobs:
           implementation=$(cast call "$factory" "implementation()(address)" --rpc-url "$rpc" | tr -d '[:space:]')
           codehash=$(cast call "$factory" "implementationCodeHash()(bytes32)" --rpc-url "$rpc" | tr -d '[:space:]')
           compiler=$(sed -n 's/^solc_version *= *"\([^"]*\)".*/\1/p' foundry.toml | head -1)
+          # OLD ORDERS STAY ON THE OLD FACTORY. Keep the previous manifest under the tag that produced it before
+          # the current one is overwritten: the file is the only place a recovery page can find that factory.
+          if [ -f "deployments/$chain.json" ]; then
+            old_tag=$(node -e '
+              const j = JSON.parse(require("node:fs").readFileSync(process.argv[1], "utf8"));
+              process.stdout.write(String(j.tag || "previous").replace(/[^A-Za-z0-9._-]/g, "_"));
+            ' "deployments/$chain.json")
+            mkdir -p deployments/archive
+            cp "deployments/$chain.json" "deployments/archive/$chain-$old_tag.json"
+          fi
           node tools/deploy-manifest.mjs \
             --run "$run" --network "$NETWORK" --tag "$TAG" --commit "$COMMIT" --compiler "$compiler" \
             --implementation "$implementation" --codehash "$codehash" --out "deployments/$chain.json"

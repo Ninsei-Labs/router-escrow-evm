@@ -304,7 +304,7 @@ contract NinseiEscrowTest {
     /// factory must be the quoted `locker` (the factory's own check). The helper impersonates the quote's locker
     /// and funds it, so a test need not carry the depositor's private key. The escrow at birth sets
     /// verifyingContract = the factory address, hence the signature is made under the FACTORY's domain.
-    function createSigned(OrderQuote.Quote memory q, bytes32 r, bytes32 s, uint8 v, bytes32, uint256 value)
+    function createSigned(OrderQuote.Quote memory q, bytes32 r, bytes32 s, uint8 v, uint256 value)
         private
         returns (NinseiEscrow)
     {
@@ -318,7 +318,7 @@ contract NinseiEscrowTest {
 
     /// @dev The same, with the refusal caught: `try` needs the factory call directly inside it, so the wrapper
     /// is its own function rather than `try createSigned(...)`.
-    function tryCreateSigned(OrderQuote.Quote memory q, bytes32 r, bytes32 s, uint8 v, bytes32, uint256 value)
+    function tryCreateSigned(OrderQuote.Quote memory q, bytes32 r, bytes32 s, uint8 v, uint256 value)
         private
         returns (bool succeeded)
     {
@@ -337,7 +337,7 @@ contract NinseiEscrowTest {
         q.edPointLocker = PT_LOCKER;
         q.edViewPointLocker = PT_VIEW_LOCKER;
         (bytes32 r, bytes32 s, uint8 v) = signFor(q, address(factory));
-        return createSigned(q, r, s, v, cHL, value);
+        return createSigned(q, r, s, v, value);
     }
 
     function tryCreate(OrderQuote.Quote memory q, bytes32 cHL, uint256 value) private returns (bool succeeded) {
@@ -345,7 +345,7 @@ contract NinseiEscrowTest {
         q.edPointLocker = PT_LOCKER;
         q.edViewPointLocker = PT_VIEW_LOCKER;
         (bytes32 r, bytes32 s, uint8 v) = signFor(q, address(factory));
-        return tryCreateSigned(q, r, s, v, cHL, value);
+        return tryCreateSigned(q, r, s, v, value);
     }
 
     /// @dev A funded BUY at a given rate: the test pays, the locker is LOCKER, the amount follows the rate.
@@ -404,8 +404,8 @@ contract NinseiEscrowTest {
             edViewPointLocker: 0xeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee
         });
         address vectorFactory = 0x1111111111111111111111111111111111111111;
-        // RECOMPUTED WHEN claimTip JOINED THE SIGNED SET (#18): the field set changed, so the digest changed - the vector
-        // was recomputed with viem rather than "supposed to stay the same".
+        // RECOMPUTED WHEN THE DEPOSITOR FIELDS JOINED THE SIGNED SET: the field set changed, so the digest and the
+        // signature changed. The vector was recomputed rather than "supposed to stay the same".
         bytes32 want = 0x1ca0ecda8b9997b67821c1a03a5548428149b625f1bd753d01cbb138c3358ede;
         bytes32 got = OrderQuote.digest(q, vectorFactory, 421614);
         require(got == want, "the contract digest must match the viem-computed vector");
@@ -444,6 +444,14 @@ contract NinseiEscrowTest {
         require(
             OrderQuote.recover(decoy, address(factory), block.chainid, r, s, v) != providerAddr(),
             "the same signature must not authorize different locker fields"
+        );
+
+        // THE ADDRESS IS THE CONDITIONS. The same quote with a different depositor point must predict a different
+        // escrow, otherwise the signature would bind the digest but not the clone that receives the money.
+        NinseiEscrowFactory addressFactory = new NinseiEscrowFactory();
+        require(
+            addressFactory.predict(q, r, s, v) != addressFactory.predict(decoy, r, s, v),
+            "different locker fields must give different escrow addresses"
         );
 
         NinseiEscrow escrow = createWith(q, q.commitHalfLocker, AMOUNT);
@@ -495,7 +503,7 @@ contract NinseiEscrowTest {
         (bytes32 r, bytes32 s, uint8 v) = signWithFor(q, DELEG_PK, address(factory)); // signed by a key other than quoteKey
         vm.deal(address(this), AMOUNT);
         bool fails;
-        fails = !tryCreateSigned(q, r, s, v, commitOf(HALF_LOCKER), AMOUNT);
+        fails = !tryCreateSigned(q, r, s, v, AMOUNT);
         require(fails, "a quote signed by another key must be rejected");
     }
 
@@ -506,7 +514,7 @@ contract NinseiEscrowTest {
         q.amount = AMOUNT + 1; // the field changed after signing
         vm.deal(address(this), AMOUNT + 1);
         bool fails;
-        fails = !tryCreateSigned(q, r, s, v, commitOf(HALF_LOCKER), AMOUNT + 1);
+        fails = !tryCreateSigned(q, r, s, v, AMOUNT + 1);
         require(fails, "a tampered quote must not verify");
     }
 
@@ -520,7 +528,7 @@ contract NinseiEscrowTest {
         uint8 vFlip = v == 27 ? 28 : 27;
         vm.deal(address(this), AMOUNT);
         bool fails;
-        fails = !tryCreateSigned(q, r, sHigh, vFlip, commitOf(HALF_LOCKER), AMOUNT);
+        fails = !tryCreateSigned(q, r, sHigh, vFlip, AMOUNT);
         require(fails, "a high-s signature must be rejected");
     }
 
@@ -532,7 +540,7 @@ contract NinseiEscrowTest {
         (bytes32 r, bytes32 s, uint8 v) = signWithFor(q, DELEG_PK, address(factory));
         vm.deal(address(this), AMOUNT);
         bool fails;
-        fails = !tryCreateSigned(q, r, s, v, commitOf(HALF_LOCKER), AMOUNT);
+        fails = !tryCreateSigned(q, r, s, v, AMOUNT);
         require(fails, "a quote key unknown to the registry must be rejected");
     }
 
@@ -584,7 +592,7 @@ contract NinseiEscrowTest {
         (bytes32 r, bytes32 s, uint8 v) = signFor(q, address(factory));
         vm.deal(address(this), AMOUNT);
         bool fails;
-        fails = !tryCreateSigned(q, r, s, v, commitOf(HALF_LOCKER), AMOUNT);
+        fails = !tryCreateSigned(q, r, s, v, AMOUNT);
         require(fails, "a quote signed for another chain must be rejected");
     }
 
@@ -595,7 +603,7 @@ contract NinseiEscrowTest {
         (bytes32 r, bytes32 s, uint8 v) = signFor(q, address(factory));
         vm.deal(address(this), AMOUNT);
         bool fails;
-        fails = !tryCreateSigned(q, r, s, v, commitOf(HALF_LOCKER), AMOUNT);
+        fails = !tryCreateSigned(q, r, s, v, AMOUNT);
         require(fails, "a registry address with no code must be rejected");
     }
 
@@ -617,7 +625,7 @@ contract NinseiEscrowTest {
         q.quoteKey = delegAddr(); // the quote is signed by a DELEGATED key
         (bytes32 r, bytes32 s, uint8 v) = signWithFor(q, DELEG_PK, address(factory));
         vm.deal(address(this), AMOUNT);
-        NinseiEscrow escrow = createSigned(q, r, s, v, commitOf(HALF_LOCKER), AMOUNT);
+        NinseiEscrow escrow = createSigned(q, r, s, v, AMOUNT);
         require(
             escrow.quoteKey() == delegAddr() && escrow.provider() == providerAddr(),
             "a delegated key must be accepted for the wallet that registered it"
@@ -1381,7 +1389,7 @@ contract NinseiEscrowTest {
         );
         (bytes32 r, bytes32 s, uint8 v) = signFor(q, address(factory));
         vm.deal(address(this), AMOUNT);
-        NinseiEscrow escrow = createSigned(q, r, s, v, commitOf(HALF_LOCKER), AMOUNT);
+        NinseiEscrow escrow = createSigned(q, r, s, v, AMOUNT);
         require(escrow.locker() == address(refusingLocker), "the refusing contract must be the locker");
         vm.warp(T1);
         bool fails;
