@@ -54,6 +54,12 @@ library OrderQuote {
         /// (#18). Zero keeps the former behaviour. It is part of the signed set, so a provider cannot raise it after
         /// the taker has seen the quote.
         uint256 claimTip;
+        /// @notice The depositor's half commitment and two Monero points. They used to travel beside the quote,
+        /// outside the signature; a taker could hand one set to the maker and fund another escrow with a decoy
+        /// set. These fields are appended to the signed set, so one quote names exactly one escrow.
+        bytes32 commitHalfLocker;
+        bytes32 edPointLocker;
+        bytes32 edViewPointLocker;
     }
 
     /// @dev The EIP-712 domain type. This is PROTOCOL: it must match the type in the node's spec byte for byte.
@@ -64,7 +70,7 @@ library OrderQuote {
         "OrderQuote(address provider,address quoteKey,address registry,address cashier,address locker,address claimer,"
         "uint256 amount,uint64 readyBy,uint64 t1,bytes32 salt,bytes32 commitHalfClaimer,bytes32 edPointClaimer,"
         "uint256 chainId,uint256 feeBps,uint256 fee,address feeRecipient,uint64 validUntil,uint256 nonce,uint256 xmrAmount,"
-        "uint256 claimTip)"
+        "uint256 claimTip,bytes32 commitHalfLocker,bytes32 edPointLocker,bytes32 edViewPointLocker)"
     );
     /// @dev The domain name and version are part of the quote protocol v6.
     string internal constant DOMAIN_NAME = "NinseiEscrowFactory";
@@ -117,7 +123,10 @@ library OrderQuote {
                 quote.validUntil,
                 quote.nonce,
                 quote.xmrAmount,
-                quote.claimTip
+                quote.claimTip,
+                quote.commitHalfLocker,
+                quote.edPointLocker,
+                quote.edViewPointLocker
             )
         );
     }

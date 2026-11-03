@@ -82,11 +82,9 @@ contract MultiOrderFuzzHarness {
         o.quote = _quote(amount, feeBps, feeRecipient, nonce);
         (o.sigV, o.sigR, o.sigS) = VM.sign(PROVIDER_KEY, OrderQuote.digest(o.quote, address(factory), block.chainid));
         o.commitLocker = _commit(halfLocker);
-        o.predicted = factory.predict(o.quote, o.sigR, o.sigS, o.sigV, o.commitLocker, _point(nonce), _view(nonce));
+        o.predicted = factory.predict(o.quote, o.sigR, o.sigS, o.sigV);
         o.escrow = NinseiEscrow(
-            payable(factory.createOrderAndFund{value: amount + o.quote.fee}(
-                    o.quote, o.sigR, o.sigS, o.sigV, o.commitLocker, _point(nonce), _view(nonce)
-                ))
+            payable(factory.createOrderAndFund{value: amount + o.quote.fee}(o.quote, o.sigR, o.sigS, o.sigV))
         );
         o.termsHash = o.escrow.termsHash();
     }
@@ -116,7 +114,10 @@ contract MultiOrderFuzzHarness {
             validUntil: uint64(block.timestamp + 365 days),
             nonce: nonce,
             xmrAmount: 1e12,
-            claimTip: 0.001 ether
+            claimTip: 0.001 ether,
+            commitHalfLocker: _commit(halfLocker),
+            edPointLocker: _point(nonce),
+            edViewPointLocker: _view(nonce)
         });
     }
 
@@ -220,11 +221,7 @@ contract MultiOrderFuzzHarness {
     function property_predict_matches_birth() external view returns (bool) {
         for (uint256 i = 0; i < orders.length; i++) {
             Order storage o = orders[i];
-            if (
-                factory.predict(
-                        o.quote, o.sigR, o.sigS, o.sigV, o.commitLocker, _point(o.quote.nonce), _view(o.quote.nonce)
-                    ) != o.predicted
-            ) {
+            if (factory.predict(o.quote, o.sigR, o.sigS, o.sigV) != o.predicted) {
                 return false;
             }
         }

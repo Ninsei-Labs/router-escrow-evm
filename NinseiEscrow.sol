@@ -164,15 +164,14 @@ contract NinseiEscrow {
     // ============================================================================================
     // THE CLONE LAYOUT (issue #114). The factory writes the order conditions into the clone's runtime
     // code: after the 45-byte EIP-1167 proxy comes the ABI encoding of
-    // `(quote, sigR, sigS, sigV, commitHalfLocker, edPointLocker, edViewPointLocker)` - 26 words. The clone
+    // `(quote, sigR, sigS, sigV)` - 26 words. The clone
     // reads them back by copying from its own code. There is no second copy of the conditions, and nothing
     // about them is written to storage.
     // ============================================================================================
 
     /// @notice The size of the minimal EIP-1167 proxy this escrow is appended to.
     uint256 private constant CLONE_PROXY_SIZE = 45;
-    /// @notice How many 32-byte words of conditions the factory appends: 20 (the quote) + 3 (the signature)
-    /// + 3 (the depositor's fields).
+    /// @notice How many 32-byte words of conditions the factory appends: 23 (the signed quote) + 3 (the signature).
     uint256 private constant CONDITION_WORDS = 26;
     /// @notice The exact runtime size of a clone. `onlyClone` compares against it, so a running contract whose
     /// code is not a clone of this exact shape (first of all, the implementation itself) is refused.
@@ -203,12 +202,13 @@ contract NinseiEscrow {
     /// @dev The signed claim tip (#18) sits after `xmrAmount`, so it takes word 19 and the signature and the locker's
     /// fields move one word up. The order here is the order of `abi.encode(quote, sigR, sigS, sigV, ...)`.
     uint256 private constant W_CLAIM_TIP = 19;
-    uint256 private constant W_SIG_R = 20;
-    uint256 private constant W_SIG_S = 21;
-    uint256 private constant W_SIG_V = 22;
-    uint256 private constant W_COMMIT_HALF_LOCKER = 23;
-    uint256 private constant W_ED_POINT_LOCKER = 24;
-    uint256 private constant W_ED_VIEW_POINT_LOCKER = 25;
+    /// @dev The depositor's fields joined the signed quote: they are words 20-22, followed by the signature.
+    uint256 private constant W_COMMIT_HALF_LOCKER = 20;
+    uint256 private constant W_ED_POINT_LOCKER = 21;
+    uint256 private constant W_ED_VIEW_POINT_LOCKER = 22;
+    uint256 private constant W_SIG_R = 23;
+    uint256 private constant W_SIG_S = 24;
+    uint256 private constant W_SIG_V = 25;
 
     /// @notice Sealed at birth: `initialize` ran (or is running) on this clone and the conditions are final.
     /// @dev It is the ONLY thing written at birth besides `funded`; the conditions themselves are never written.
@@ -507,6 +507,9 @@ contract NinseiEscrow {
         q.nonce = _nonce();
         q.xmrAmount = uint256(_word(W_XMR_AMOUNT));
         q.claimTip = _claimTip();
+        q.commitHalfLocker = _commitHalfLocker();
+        q.edPointLocker = _edPointLocker();
+        q.edViewPointLocker = _edViewPointLocker();
     }
 
     /// @notice THE BIRTH OF AN ORDER. Called exactly once, by the factory, in the SAME transaction that created
@@ -525,9 +528,9 @@ contract NinseiEscrow {
         bytes32 sigR = _word(W_SIG_R);
         bytes32 sigS = _word(W_SIG_S);
         uint8 sigV = uint8(uint256(_word(W_SIG_V)));
-        bytes32 commitHalfLocker_ = _commitHalfLocker();
-        bytes32 edPointLocker_ = _edPointLocker();
-        bytes32 edViewPointLocker_ = _edViewPointLocker();
+        bytes32 commitHalfLocker_ = quote.commitHalfLocker;
+        bytes32 edPointLocker_ = quote.edPointLocker;
+        bytes32 edViewPointLocker_ = quote.edViewPointLocker;
 
         // 1) SIGNATURE. verifyingContract is msg.sender, that is, the FACTORY that called `initialize`: a
         //    signature made for another factory address will not recover here. chainId is live.
