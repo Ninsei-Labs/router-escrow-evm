@@ -9,5 +9,5 @@ mvp/contracts/test/EscrowInvariant.t.sol 7d51f1e1de22062cca3c6b45360885a27591bb1
 mvp/contracts/test/MultiOrderInvariant.t.sol cfbef38ef37341f39677e036cf87ccb269668953
 mvp/contracts/test/NinseiEscrow.t.sol b1c1cb5d1b3d07dd2291ec6c6ab75a24cdd14f20
 mvp/contracts/test/NinseiMakerRegistry.t.sol 5024e17083faae857637852c56ef44dd0fa7afa4
-mvp/contracts/test/fuzz/EscrowFuzzHarness.sol 5f0afb18193f40ac7d98aaedb0c267d2e39f5a46
-mvp/contracts/test/fuzz/MultiOrderFuzzHarness.sol 792399f386797a5c90c59d500785d743666d0f9d
+mvp/contracts/test/fuzz/EscrowFuzzHarness.sol 9180f0c734cdb787da03cf2345390247d624a554
+mvp/contracts/test/fuzz/MultiOrderFuzzHarness.sol aae3c1972c67e90fb6003cf861f194a216e36a94

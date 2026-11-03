@@ -199,14 +199,15 @@ npm run test:contracts               # the same via npm
 npm test                             # will run this too, if forge is in PATH
 ```
 
-### Deep fuzzing: a manual workflow, not a gate
+### Deep fuzzing: a short gate and a manual long campaign
 
 `test/fuzz/EscrowFuzzHarness.sol` is the state machine: one funded BUY order, the provider as the claimer, and
 the real factory, clone and cashier behind it. It exposes `markReady`, `claim`, `refund`, `decline` and the
-stray-ETH rescue as actions, and checks seven properties: outcomes are exclusive, a closed order is empty, the
-tip fits the payout, ETH is conserved, the fee is credited only on a claim, the provider is paid once, and a
-refund makes the locker whole. The same contract is driven by Foundry's invariant engine in every `forge test`
-(32 runs, depth 32) and by Echidna and Medusa in the manual **deep fuzz** workflow.
+stray-ETH rescue as actions, and checks eight properties: outcomes are exclusive, a closed order is empty, the
+tip fits the payout, ETH is conserved, the fee is credited only on a claim, the provider is paid once, a
+refund makes the locker whole, and the read surface executes. The same contract is driven by Foundry's invariant
+engine in every `forge test` (32 runs, depth 32), by a 60-second Echidna and Medusa campaign on every contract
+change, and by the manual **deep fuzz** workflow for a longer search.
 
 ```bash
 # local Echidna
@@ -216,8 +217,8 @@ medusa fuzz --config medusa.json --timeout 300
 ```
 
 Actions → **deep fuzz** → Run workflow, with `tool` (`both`, `medusa` or `echidna`) and campaign seconds. The
-workflow is manual on purpose: a long campaign is slow and belongs before a release or after a money-path change,
-not in the queue of every pull request. Reports and corpora are uploaded as artifacts.
+long workflow is manual on purpose: it belongs before a release or after a money-path change. The short campaign
+in CI is the regression signal; reports and corpora from the manual run are uploaded as artifacts.
 
 
 What is covered: the order conditions (a zero commitment, zero points including the view point,

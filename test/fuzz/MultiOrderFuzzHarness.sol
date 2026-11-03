@@ -61,6 +61,8 @@ contract MultiOrderFuzzHarness {
     uint256 public t1;
 
     Order[] private orders;
+    /// @dev Fees already paid out. A recipient's remaining credit is its claimed fees minus this amount.
+    mapping(address => uint256) private withdrawn;
 
     constructor() payable {
         VM.deal(address(this), 100 ether);
@@ -180,8 +182,12 @@ contract MultiOrderFuzzHarness {
 
     function withdrawAction(uint256 i) external {
         if (i >= orders.length) return;
-        VM.prank(orders[i].quote.feeRecipient);
+        address recipient = orders[i].quote.feeRecipient;
+        uint256 before = vault.balanceOf(recipient);
+        VM.prank(recipient);
         try vault.withdraw() {} catch {}
+        uint256 afterBalance = vault.balanceOf(recipient);
+        if (before > afterBalance) withdrawn[recipient] += before - afterBalance;
     }
 
     // PROPERTIES
@@ -243,7 +249,7 @@ contract MultiOrderFuzzHarness {
             for (uint256 j = 0; j < orders.length; j++) {
                 if (orders[j].claimed && orders[j].quote.feeRecipient == recipient) expected += orders[j].quote.fee;
             }
-            if (vault.balanceOf(recipient) != expected) return false;
+            if (vault.balanceOf(recipient) + withdrawn[recipient] != expected) return false;
         }
         return true;
     }

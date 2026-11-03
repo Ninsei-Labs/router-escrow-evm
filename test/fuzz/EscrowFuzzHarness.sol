@@ -180,21 +180,15 @@ contract EscrowFuzzHarness {
 
     /// @dev The same runtime shape the factory deploys: the 45-byte proxy followed by the ABI-encoded conditions.
     /// Used only to create a clone with deliberately bad terms for the `BadTerms` branch.
-    function _cloneRuntime(
-        OrderQuote.Quote memory quote,
-        bytes32 sigR,
-        bytes32 sigS,
-        uint8 sigV,
-        bytes32 commitHalfLocker,
-        bytes32 edPointLocker,
-        bytes32 edViewPointLocker
-    ) private view returns (bytes memory) {
+    function _cloneRuntime(OrderQuote.Quote memory quote, bytes32 sigR, bytes32 sigS, uint8 sigV)
+        private
+        view
+        returns (bytes memory)
+    {
         bytes memory proxy = abi.encodePacked(
             hex"363d3d373d3d3d363d73", factory.implementation(), hex"5af43d82803e903d91602b57fd5bf3"
         );
-        return abi.encodePacked(
-            proxy, abi.encode(quote, sigR, sigS, sigV, commitHalfLocker, edPointLocker, edViewPointLocker)
-        );
+        return abi.encodePacked(proxy, abi.encode(quote, sigR, sigS, sigV));
     }
 
     /// @dev The claimer marks the order ready while it is still before `readyBy`.
@@ -277,7 +271,7 @@ contract EscrowFuzzHarness {
         bad.commitHalfClaimer = bytes32(0);
         (uint8 v, bytes32 r, bytes32 s) = VM.sign(PROVIDER_KEY, OrderQuote.digest(bad, address(this), block.chainid));
         address target = address(0xBADC0DE);
-        VM.etch(target, _cloneRuntime(bad, r, s, v, _commit(halfLocker), bytes32(uint256(2)), bytes32(uint256(3))));
+        VM.etch(target, _cloneRuntime(bad, r, s, v));
         try NinseiEscrow(payable(target)).initialize() {} catch {}
     }
 
@@ -338,8 +332,18 @@ contract EscrowFuzzHarness {
         escrow.quoteKey();
         escrow.registry();
         escrow.locker();
+        escrow.commitHalfLocker();
         escrow.commitHalfClaimer();
+        escrow.edPointLocker();
+        escrow.edPointClaimer();
+        escrow.edViewPointLocker();
+        escrow.amount();
+        escrow.readyBy();
+        escrow.t1();
+        escrow.fee();
         escrow.feeBps();
+        escrow.claimTip();
+        escrow.cashier();
         escrow.feeRecipient();
         escrow.nonce();
         escrow.revealedHalf();
