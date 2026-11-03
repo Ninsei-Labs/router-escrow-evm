@@ -140,7 +140,8 @@ jobs:
     needs: [prepare, security]
     if: needs.prepare.outputs.run == 'true'
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    # The verification retry window alone can take 30 minutes; keep the job above it for build and broadcast.
+    timeout-minutes: 60
     environment: ${{ needs.prepare.outputs.environment }}
     # The manifest PR is a write. The deploy job is the only job that needs it; `security` keeps read-only access.
     permissions:
@@ -278,7 +279,10 @@ jobs:
           args=(--rpc-url "$rpc" --private-key "$DEPLOYER_PRIVATE_KEY")
           if [ "$BROADCAST" = "true" ]; then
             if [ -z "$ARBISCAN_API_KEY" ]; then echo "::error::ARBISCAN_API_KEY is not set: a broadcast is verified"; exit 1; fi
-            args+=(--broadcast --verify --etherscan-api-key "$ARBISCAN_API_KEY")
+            # ARBISCAN CAN STAY PENDING LONGER THAN THE FOUNDRY DEFAULT. The default is five checks five
+            # seconds apart; a new deployment often needs minutes. Check every 15 seconds for up to 30 minutes
+            # before a release fails on verification.
+            args+=(--broadcast --verify --etherscan-api-key "$ARBISCAN_API_KEY" --retries 120 --delay 15)
           fi
           DEPLOY_REGISTRY="$REGISTRY" forge script script/Deploy.s.sol "${args[@]}"
 
