@@ -280,11 +280,15 @@ jobs:
           if [ "$BROADCAST" = "true" ]; then
             if [ -z "$ARBISCAN_API_KEY" ]; then echo "::error::ARBISCAN_API_KEY is not set: a broadcast is verified"; exit 1; fi
             # ARBISCAN CAN STAY PENDING LONGER THAN THE FOUNDRY DEFAULT. The default is five checks five
-            # seconds apart; a new deployment often needs minutes. Check every 15 seconds for up to 30 minutes
-            # before a release fails on verification.
+            # seconds apart; a new deployment often needs minutes. Foundry retries each contract separately,
+            # so the whole script gets a hard 30-minute wall as well as a 15-second poll interval.
             args+=(--broadcast --verify --etherscan-api-key "$ARBISCAN_API_KEY" --retries 120 --delay 15)
           fi
-          DEPLOY_REGISTRY="$REGISTRY" forge script script/Deploy.s.sol "${args[@]}"
+          if [ "$BROADCAST" = "true" ]; then
+            timeout --kill-after=30s 1800s env DEPLOY_REGISTRY="$REGISTRY" forge script script/Deploy.s.sol "${args[@]}"
+          else
+            DEPLOY_REGISTRY="$REGISTRY" forge script script/Deploy.s.sol "${args[@]}"
+          fi
 
       # THE ADDRESSES COME FROM THE BROADCAST FILE, NOT FROM THE LOG TEXT. The file is written by Foundry and holds
       # the chain id, the transaction hashes and every created contract; parsing prose would break on a format change.
