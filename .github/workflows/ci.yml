@@ -82,6 +82,7 @@ jobs:
         run: |
           set -eu
           curl -sSL -o medusa.tar.gz https://github.com/crytic/medusa/releases/download/v1.5.1/medusa-linux-x64.tar.gz
+          echo "ddfe1517ae9028ef9fc331b00f5a6a9d5406f3fcd11a715d60c6b6fb3e4546d3  medusa.tar.gz" | sha256sum -c -
           tar xzf medusa.tar.gz
           sudo install -m 0755 medusa /usr/local/bin/medusa
           medusa --version
@@ -95,6 +96,7 @@ jobs:
         run: |
           set -eu
           curl -sSL -o echidna.tar.gz https://github.com/crytic/echidna/releases/download/v2.3.3/echidna-2.3.3-x86_64-linux.tar.gz
+          echo "436d26cb5af34c6c525812b857ac53f218c7f6ad07d69495ef88bc4cdc85c764  echidna.tar.gz" | sha256sum -c -
           tar xzf echidna.tar.gz
           sudo install -m 0755 echidna /usr/local/bin/echidna
           echidna --version
