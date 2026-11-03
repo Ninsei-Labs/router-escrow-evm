@@ -13,8 +13,8 @@ import {OrderQuote} from "./OrderQuote.sol";
 /// @dev THE FACTORY DOES NOT MINT THE CASHIER. The cashier address arrives in the QUOTE itself (field `cashier`)
 /// and is part of `termsHash` (#103).
 /// @dev SINCE ISSUE #114 EVERY ORDER IS A CLONE. The factory deploys ONE implementation of NinseiEscrow in its
-/// constructor and then, per order, an EIP-1167 minimal proxy of it (CREATE2). The conditions (the quote, the
-/// signature and the depositor's three fields) are appended to the clone's RUNTIME CODE, so the escrow reads
+/// constructor and then, per order, an EIP-1167 minimal proxy of it (CREATE2). The conditions (the signed quote,
+/// which carries the depositor's three fields, and the signature) are appended to the clone's RUNTIME CODE, so the escrow reads
 /// them back without a single storage write at birth - and the clone's address still is a function of those
 /// conditions (they are part of the init code), so `predict` and "the address is the conditions" both hold.
 /// @dev THE IMPLEMENTATION ADDRESS LIVES IN STORAGE RATHER THAN `immutable`, AND THAT IS DELIBERATE. An

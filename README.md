@@ -9,7 +9,7 @@ NinseiEscrow.sol          one contract = one order: markReady -> claim(bytes32) 
                            At birth it VERIFIES THE SIGNED QUOTE, takes the registry and the fee FROM THE ORDER
                            CONDITIONS; it holds the required deposit (buy: amount + fee, sell: amount) and on
                            claim pays the claimer while CREDITING the fee to the cashier (NinseiFeeVault).
-OrderQuote.sol             the signed quote format v6 in Solidity (EIP-712): digest and recovery,
+OrderQuote.sol             the signed quote format v10 in Solidity (EIP-712): digest and recovery,
                            the same field set and domain as in rfq/lib/quoteEip712Spec.mjs and sdk/src/.
 NinseiFeeVault.sol        the fee cashier: WITHOUT an owner, credited PER RECIPIENT (depositFor/withdraw).
                            The fee cannot be sent immediately - a recipient without receive() would break the
@@ -331,7 +331,9 @@ but not the manifest PR. Set `broadcast: true` and type `deploy-<network>` to se
    rests on the pre-sign checks.
 
 6. **PENDING THE NEXT REDEPLOY - NOT ON CHAIN YET.** `createOrderAndFundByDepositor` was removed from the
-   factory. With it, one address could pay while the refund went to another (`locker`) - a hop between two
+   factory. The same redeploy also carries the signed depositor fields: `commitHalfLocker`, `edPointLocker` and
+   `edViewPointLocker` are now part of the order quote, and `createOrderAndFund`/`predict` no longer take them as
+   separate arguments. One signed quote names exactly one escrow. With it, one address could pay while the refund went to another (`locker`) - a hop between two
    addresses that analytics vendors read as a mixing method - and the path bypassed the node's denylist check
    at firm-quote time, which looks at the `locker` of the signed request. `createOrderAndFund` is left as it is:
    there the payer and the refund recipient are always the same address (`msg.sender`). The same redeploy
