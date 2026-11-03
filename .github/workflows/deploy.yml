@@ -356,6 +356,16 @@ jobs:
           implementation=$(cast call "$factory" "implementation()(address)" --rpc-url "$rpc" | tr -d '[:space:]')
           codehash=$(cast call "$factory" "implementationCodeHash()(bytes32)" --rpc-url "$rpc" | tr -d '[:space:]')
           compiler=$(sed -n 's/^solc_version *= *"\([^"]*\)".*/\1/p' foundry.toml | head -1)
+          # OLD ORDERS STAY ON THE OLD FACTORY. Keep the previous manifest under the tag that produced it before
+          # the current one is overwritten: the file is the only place a recovery page can find that factory.
+          if [ -f "deployments/$chain.json" ]; then
+            old_tag=$(node -e '
+              const j = JSON.parse(require("node:fs").readFileSync(process.argv[1], "utf8"));
+              process.stdout.write(String(j.tag || "previous").replace(/[^A-Za-z0-9._-]/g, "_"));
+            ' "deployments/$chain.json")
+            mkdir -p deployments/archive
+            cp "deployments/$chain.json" "deployments/archive/$chain-$old_tag.json"
+          fi
           node tools/deploy-manifest.mjs \
             --run "$run" --network "$NETWORK" --tag "$TAG" --commit "$COMMIT" --compiler "$compiler" \
             --implementation "$implementation" --codehash "$codehash" --out "deployments/$chain.json"
