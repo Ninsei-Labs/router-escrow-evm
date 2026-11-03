@@ -29,13 +29,6 @@ contract FuzzRegistry {
     }
 }
 
-/// @dev A contract whose only job is to force ETH into the escrow, as `selfdestruct` can.
-contract FuzzStraySender {
-    function forceSend(address payable target) external payable {
-        selfdestruct(target);
-    }
-}
-
 /// @dev The smallest ERC-20 surface `rescueToken` uses: `balanceOf` and `transfer`.
 contract FuzzToken {
     mapping(address => uint256) public balanceOf;
@@ -228,11 +221,14 @@ contract EscrowFuzzHarness {
     }
 
     /// @dev Force ETH into a closed escrow, then rescue it to the locker. Before closing the action is a no-op.
+    /// The balance is set through the cheatcode instead of `selfdestruct`, whose code-deleting behaviour is
+    /// deprecated after Cancun and is unnecessary here.
     function strayEthAction() external {
         if (!escrow.claimed() && !escrow.refunded()) return;
         uint256 value = 0.0001 ether;
         if (address(this).balance < value) return;
-        new FuzzStraySender().forceSend{value: value}(payable(address(escrow)));
+        VM.deal(address(this), address(this).balance - value);
+        VM.deal(address(escrow), address(escrow).balance + value);
         try escrow.rescueStrayEth() {} catch {}
     }
 
