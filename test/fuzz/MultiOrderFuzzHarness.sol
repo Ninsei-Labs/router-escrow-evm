@@ -192,7 +192,7 @@ contract MultiOrderFuzzHarness {
 
     // PROPERTIES
 
-    function property_outcomes_are_exclusive() external view returns (bool) {
+    function property_outcomes_are_exclusive() public view returns (bool) {
         for (uint256 i = 0; i < orders.length; i++) {
             (,, bool refunded,) = orders[i].escrow.status();
             if (orders[i].escrow.claimed() && refunded) return false;
@@ -200,7 +200,7 @@ contract MultiOrderFuzzHarness {
         return true;
     }
 
-    function property_closed_order_is_empty() external view returns (bool) {
+    function property_closed_order_is_empty() public view returns (bool) {
         for (uint256 i = 0; i < orders.length; i++) {
             (,, bool refunded, uint256 balance) = orders[i].escrow.status();
             if ((orders[i].escrow.claimed() || refunded) && balance != 0) return false;
@@ -208,7 +208,7 @@ contract MultiOrderFuzzHarness {
         return true;
     }
 
-    function property_open_order_holds_its_deposit() external view returns (bool) {
+    function property_open_order_holds_its_deposit() public view returns (bool) {
         for (uint256 i = 0; i < orders.length; i++) {
             (bool funded, bool isClaimed, bool isRefunded, uint256 balance) = orders[i].escrow.status();
             uint256 deposit = orders[i].quote.amount + orders[i].quote.fee;
@@ -217,14 +217,14 @@ contract MultiOrderFuzzHarness {
         return true;
     }
 
-    function property_terms_hash_never_moves() external view returns (bool) {
+    function property_terms_hash_never_moves() public view returns (bool) {
         for (uint256 i = 0; i < orders.length; i++) {
             if (orders[i].escrow.termsHash() != orders[i].termsHash) return false;
         }
         return true;
     }
 
-    function property_predict_matches_birth() external view returns (bool) {
+    function property_predict_matches_birth() public view returns (bool) {
         for (uint256 i = 0; i < orders.length; i++) {
             Order storage o = orders[i];
             if (factory.predict(o.quote, o.sigR, o.sigS, o.sigV) != address(o.escrow)) {
@@ -234,7 +234,7 @@ contract MultiOrderFuzzHarness {
         return true;
     }
 
-    function property_vault_is_solvent() external view returns (bool) {
+    function property_vault_is_solvent() public view returns (bool) {
         uint256 sum = 0;
         for (uint256 i = 0; i < orders.length; i++) {
             sum += vault.balanceOf(orders[i].quote.feeRecipient);
@@ -242,7 +242,7 @@ contract MultiOrderFuzzHarness {
         return address(vault).balance == sum;
     }
 
-    function property_credit_is_per_claimed_order() external view returns (bool) {
+    function property_credit_is_per_claimed_order() public view returns (bool) {
         for (uint256 i = 0; i < orders.length; i++) {
             address recipient = orders[i].quote.feeRecipient;
             uint256 expected = 0;
@@ -254,12 +254,45 @@ contract MultiOrderFuzzHarness {
         return true;
     }
 
-    function property_orders_are_distinct() external view returns (bool) {
+    function property_orders_are_distinct() public view returns (bool) {
         for (uint256 i = 0; i < orders.length; i++) {
             for (uint256 j = i + 1; j < orders.length; j++) {
                 if (address(orders[i].escrow) == address(orders[j].escrow)) return false;
             }
         }
         return true;
+    }
+
+    // Echidna reads the `echidna_` prefix; Medusa reads `property_`. They are aliases of one body.
+    function echidna_outcomes_are_exclusive() external view returns (bool) {
+        return property_outcomes_are_exclusive();
+    }
+
+    function echidna_closed_order_is_empty() external view returns (bool) {
+        return property_closed_order_is_empty();
+    }
+
+    function echidna_open_order_holds_its_deposit() external view returns (bool) {
+        return property_open_order_holds_its_deposit();
+    }
+
+    function echidna_terms_hash_never_moves() external view returns (bool) {
+        return property_terms_hash_never_moves();
+    }
+
+    function echidna_predict_matches_birth() external view returns (bool) {
+        return property_predict_matches_birth();
+    }
+
+    function echidna_vault_is_solvent() external view returns (bool) {
+        return property_vault_is_solvent();
+    }
+
+    function echidna_credit_is_per_claimed_order() external view returns (bool) {
+        return property_credit_is_per_claimed_order();
+    }
+
+    function echidna_orders_are_distinct() external view returns (bool) {
+        return property_orders_are_distinct();
     }
 }

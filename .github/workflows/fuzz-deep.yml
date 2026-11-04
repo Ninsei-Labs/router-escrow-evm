@@ -57,22 +57,29 @@ jobs:
           sudo install -m 0755 medusa /usr/local/bin/medusa
           medusa --version
 
-      - name: Run Medusa
+      - name: Run Medusa on both harnesses
         env:
           SECONDS_TO_RUN: ${{ inputs.seconds }}
         run: |
           set -o pipefail
           case "$SECONDS_TO_RUN" in ''|*[!0-9]*) echo "::error::seconds must be a number"; exit 1;; esac
-          medusa fuzz --config medusa.json --timeout "$SECONDS_TO_RUN" 2>&1 | tee medusa-report.txt
+          for config in medusa.json medusa-multi.json; do
+            name="${config%.json}"
+            echo "::group::medusa $name"
+            medusa fuzz --config "$config" --timeout "$SECONDS_TO_RUN" 2>&1 | tee "$name-report.txt"
+            echo "::endgroup::"
+          done
 
-      - name: Keep the corpus and the report
+      - name: Keep the corpus and the reports
         if: always()
         uses: actions/upload-artifact@v7
         with:
           name: medusa-report
           path: |
             medusa-report.txt
+            medusa-multi-report.txt
             medusa-corpus/
+            medusa-corpus-multi/
           if-no-files-found: ignore
           retention-days: 14
 
@@ -105,22 +112,29 @@ jobs:
           sudo install -m 0755 echidna /usr/local/bin/echidna
           echidna --version
 
-      - name: Run Echidna
+      - name: Run Echidna on both harnesses
         env:
           SECONDS_TO_RUN: ${{ inputs.seconds }}
         run: |
           set -o pipefail
           case "$SECONDS_TO_RUN" in ''|*[!0-9]*) echo "::error::seconds must be a number"; exit 1;; esac
-          echidna test/fuzz/EscrowFuzzHarness.sol --contract EscrowFuzzHarness --config echidna.yaml --timeout "$SECONDS_TO_RUN" 2>&1 | tee echidna-report.txt
+          for contract in EscrowFuzzHarness MultiOrderFuzzHarness; do
+            name=$(printf '%s' "$contract" | sed 's/FuzzHarness$//' | tr '[:upper:]' '[:lower:]')
+            echo "::group::echidna $name"
+            echidna "test/fuzz/$contract.sol" --contract "$contract" --config echidna.yaml \
+              --timeout "$SECONDS_TO_RUN" --corpus-dir "corpus-$name" --coverage-dir "coverage-$name" \
+              2>&1 | tee "echidna-$name-report.txt"
+            echo "::endgroup::"
+          done
 
-      - name: Keep the coverage and the report
+      - name: Keep the coverage and the reports
         if: always()
         uses: actions/upload-artifact@v7
         with:
           name: echidna-report
           path: |
-            echidna-report.txt
-            coverage/
-            corpus/
+            echidna-*-report.txt
+            coverage-*/
+            corpus-*/
           if-no-files-found: ignore
           retention-days: 14
