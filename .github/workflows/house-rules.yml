@@ -10,4 +10,4 @@ permissions:
   contents: read
 jobs:
   house-rules:
-    uses: Ninsei-Labs/.github/.github/workflows/house-rules.yml@main
+    uses: Ninsei-Labs/.github/.github/workflows/house-rules.yml@6f75e884d9fe579ae9bff4089ef6b5ec7a819415 # main

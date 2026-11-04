@@ -29,17 +29,17 @@ jobs:
     timeout-minutes: 20
     steps:
       - name: Checkout
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
       - name: Install Foundry v1.9.0
-        uses: foundry-rs/foundry-toolchain@v1
+        uses: foundry-rs/foundry-toolchain@dba66c27052e63476d886f22216e119ba7e615bf # v1
         with:
           version: v1.9.0
 
       # THE REPORT IS SARIF, so the findings appear under Security -> Code scanning next to CodeQL. fail-on: medium
       # keeps every finding at or above medium from merging while the low and informational layers stay a report.
       - name: Run Slither
-        uses: crytic/slither-action@v0.4.2
+        uses: crytic/slither-action@b52cc1cbfee9ca3e8722dd5224299d16c9a6b80f # v0.4.2
         with:
           target: .
           fail-on: medium
@@ -59,14 +59,14 @@ jobs:
       - name: Upload the Slither report
         if: always() && hashFiles('slither.sarif') != ''
         continue-on-error: true
-        uses: github/codeql-action/upload-sarif@v4
+        uses: github/codeql-action/upload-sarif@1fc58d04a4d4374f921bdac573c3811c240f9c26 # v4
         with:
           sarif_file: slither.sarif
           category: slither
 
       - name: Keep the Slither SARIF
         if: always()
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: slither-sarif
           path: slither.sarif
@@ -78,12 +78,12 @@ jobs:
     timeout-minutes: 15
     steps:
       - name: Checkout
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
       # ADERYN READS THE TREE, so it needs no compiler of its own; Foundry is here because the project layout is Foundry
       # and a future Aderyn build may compile.
       - name: Install Foundry v1.9.0
-        uses: foundry-rs/foundry-toolchain@v1
+        uses: foundry-rs/foundry-toolchain@dba66c27052e63476d886f22216e119ba7e615bf # v1
         with:
           version: v1.9.0
 
@@ -108,7 +108,7 @@ jobs:
       # analyzer on a laptop, and the markdown names the detector and the line.
       - name: Keep the Aderyn report
         if: always()
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: aderyn-report
           path: |

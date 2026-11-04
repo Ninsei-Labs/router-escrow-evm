@@ -74,7 +74,7 @@ jobs:
       broadcast: ${{ steps.decide.outputs.broadcast }}
     steps:
       - name: Checkout
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           fetch-depth: 0
 
@@ -167,19 +167,19 @@ jobs:
           fi
 
       - name: Checkout
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           # A release deploys the commit the job validated, not whatever the mutable tag points at now.
           ref: ${{ github.event_name == 'release' && github.sha || 'main' }}
           fetch-depth: 0
 
       - name: Set up Node
-        uses: actions/setup-node@v7
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
         with:
           node-version: '24.22.1'
 
       - name: Install Foundry v1.9.0
-        uses: foundry-rs/foundry-toolchain@v1
+        uses: foundry-rs/foundry-toolchain@dba66c27052e63476d886f22216e119ba7e615bf # v1
         with:
           version: v1.9.0
 
@@ -379,7 +379,7 @@ jobs:
       # moves. `DEPLOY_PR_TOKEN` matters here: PRs created with `github.token` do not trigger their own checks.
       - name: Open the address pull request
         if: github.event_name == 'release' && needs.prepare.outputs.broadcast == 'true'
-        uses: peter-evans/create-pull-request@v8
+        uses: peter-evans/create-pull-request@5f6978faf089d4d20b00c7766989d076bb2fc7f1 # v8
         with:
           token: ${{ secrets.DEPLOY_PR_TOKEN || github.token }}
           base: main
@@ -392,7 +392,7 @@ jobs:
 
       - name: Keep the addresses
         if: always()
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: deployment-${{ needs.prepare.outputs.network }}
           if-no-files-found: warn
