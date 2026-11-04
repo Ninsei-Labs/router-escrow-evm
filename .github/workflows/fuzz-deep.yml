@@ -58,9 +58,12 @@ jobs:
           medusa --version
 
       - name: Run Medusa
+        env:
+          SECONDS_TO_RUN: ${{ inputs.seconds }}
         run: |
           set -o pipefail
-          medusa fuzz --config medusa.json --timeout "${{ inputs.seconds }}" 2>&1 | tee medusa-report.txt
+          case "$SECONDS_TO_RUN" in ''|*[!0-9]*) echo "::error::seconds must be a number"; exit 1;; esac
+          medusa fuzz --config medusa.json --timeout "$SECONDS_TO_RUN" 2>&1 | tee medusa-report.txt
 
       - name: Keep the corpus and the report
         if: always()
@@ -103,9 +106,12 @@ jobs:
           echidna --version
 
       - name: Run Echidna
+        env:
+          SECONDS_TO_RUN: ${{ inputs.seconds }}
         run: |
           set -o pipefail
-          echidna test/fuzz/EscrowFuzzHarness.sol --contract EscrowFuzzHarness --config echidna.yaml --timeout "${{ inputs.seconds }}" 2>&1 | tee echidna-report.txt
+          case "$SECONDS_TO_RUN" in ''|*[!0-9]*) echo "::error::seconds must be a number"; exit 1;; esac
+          echidna test/fuzz/EscrowFuzzHarness.sol --contract EscrowFuzzHarness --config echidna.yaml --timeout "$SECONDS_TO_RUN" 2>&1 | tee echidna-report.txt
 
       - name: Keep the coverage and the report
         if: always()

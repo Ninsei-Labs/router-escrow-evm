@@ -70,7 +70,7 @@ contract MultiOrderFuzzHarness {
         registry = new MultiFuzzRegistry();
         registry.setProviderOf(provider, provider);
         factory = new NinseiEscrowFactory();
-        vault = new NinseiFeeVault();
+        vault = NinseiFeeVault(factory.cashier());
         readyBy = block.timestamp + 1 days;
         t1 = block.timestamp + 2 days;
 
@@ -155,33 +155,33 @@ contract MultiOrderFuzzHarness {
     // ACTIONS: EACH ONE NAMES THE ORDER IT TOUCHES.
 
     function markReadyAction(uint256 i) external {
-        if (i >= orders.length) return;
+        i = i % orders.length;
         VM.warp(readyBy - 1);
         try orders[i].escrow.markReady() {} catch {}
     }
 
     function claimAction(uint256 i) external {
-        if (i >= orders.length) return;
+        i = i % orders.length;
         VM.warp(readyBy + 1);
         try orders[i].escrow.claim(halfClaimer) {} catch {}
         if (orders[i].escrow.claimed()) orders[i].claimed = true;
     }
 
     function refundAction(uint256 i) external {
-        if (i >= orders.length) return;
+        i = i % orders.length;
         VM.warp(t1 + 1);
         try orders[i].escrow.refund(halfLocker) {} catch {}
     }
 
     function declineAction(uint256 i) external {
-        if (i >= orders.length) return;
+        i = i % orders.length;
         VM.warp(readyBy - 1);
         VM.prank(provider);
         try orders[i].escrow.decline() {} catch {}
     }
 
     function withdrawAction(uint256 i) external {
-        if (i >= orders.length) return;
+        i = i % orders.length;
         address recipient = orders[i].quote.feeRecipient;
         uint256 before = vault.balanceOf(recipient);
         VM.prank(recipient);
@@ -227,7 +227,7 @@ contract MultiOrderFuzzHarness {
     function property_predict_matches_birth() external view returns (bool) {
         for (uint256 i = 0; i < orders.length; i++) {
             Order storage o = orders[i];
-            if (factory.predict(o.quote, o.sigR, o.sigS, o.sigV) != o.predicted) {
+            if (factory.predict(o.quote, o.sigR, o.sigS, o.sigV) != address(o.escrow)) {
                 return false;
             }
         }

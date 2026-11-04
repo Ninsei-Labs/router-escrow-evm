@@ -61,6 +61,7 @@ contract TestOrder {
     function run() external returns (address escrowAddress, address predicted) {
         NinseiEscrowFactory factory = NinseiEscrowFactory(vm.envAddress("FACTORY"));
         OrderQuote.Quote memory q = _quote();
+        require(q.cashier == factory.cashier(), "CASHIER must be the factory's own vault");
         bytes32 sigR = vm.envBytes32("SIG_R");
         bytes32 sigS = vm.envBytes32("SIG_S");
         uint8 sigV = uint8(vm.envUint("SIG_V"));

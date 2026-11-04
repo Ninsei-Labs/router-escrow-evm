@@ -16,9 +16,10 @@ NinseiFeeVault.sol        the fee cashier: WITHOUT an owner, credited PER RECIPI
                            claim (doc 52 §13); here the fee is credited and the recipient withdraws it themselves.
 NinseiMakerRegistry.sol   the maker registry: it answers WHOSE quote key this is (providerOf); delegated
                            keys, instant revocation, a cap of 8; no owner and no stake (#77).
-NinseiEscrowFactory.sol   deploys the escrow at a predictable address (CREATE2) + predict(), the OrderCreated event.
-                           It does NOT mint its own cashier; it has NO fee settings - the rate and the recipient are in
-                           the signed order conditions, and the registry is an order parameter, not a setting.
+NinseiEscrowFactory.sol   deploys the escrow at a predictable address (CREATE2) + predict(), the OrderCreated event,
+                           and ONE NinseiFeeVault in its constructor. The vault is exposed as `cashier()`; every
+                           escrow requires the quote's cashier to equal it. It has NO fee settings - the rate and
+                           the recipient are in the signed order conditions, and the registry is an order parameter.
 test/NinseiEscrow.t.sol   escrow tests: quote/registry/fee (both directions)/cashier, the #88 windows,
                            boundaries, reentry, rescuing surplus (ETH and tokens), the signature vector
 test/NinseiMakerRegistry.t.sol  registry tests: delegation, revocation, the key cap, rights
@@ -33,14 +34,14 @@ two halves the sides assemble the key to the shared address (`.hermes/docs/27-ha
 
 | Function | Who | When | Result |
 |---|---|---|---|
-| `fund()` (`:238-244`) | only the `locker`, exactly `amount + fee` | once and **only while the order is open** | the order is funded; it emits no event |
-| `markReady()` (`:249-261`) | only the `locker` | on a funded order, only before `readyBy`, once | the "I see the XMR" flag: without it `claim` is forbidden |
-| `claim(halfClaimer)` (`:263-292`) | anyone, with the claimer's half | with `ready`, before `t1` | the payout goes to the `claimer` less the signed `claimTip`, which goes to the sender when it is not the claimer; `fee` to the fee recipient, and the half is published (`HalfRevealed`) |
-| `refund(halfLocker)` (`:294-325`) | anyone, **with the depositor's half** | from `t1` | `amount + fee` are returned to the `locker`, the half is published (`HalfRevealed`) |
-| `rescueStrayEth()` (`:327-362`) | anyone | **only after the order is closed** | ETH that arrived outside the usual paths goes to the `locker`; it does NOT touch the fee |
-| `rescueToken(address)` (`:364-395`) | anyone | **only after the order is closed** | the same for an ERC-20, the recipient is also the `locker` |
-| `status()` (`:406-408`) | all | always | funded, claimed, refunded, balance - in one call |
-| `termsHash()` (`:397-404`) | all | always | one conditions identifier for both sides, together with `fee`, the recipient and `claimTip` |
+| `markReady()` | only the `locker` | on a funded order, only before `readyBy`, once | the "I see the XMR" flag: without it `claim` before `readyBy` is forbidden |
+| `claim(halfClaimer)` | anyone, with the claimer's half | before `t1`; before `readyBy` only with `ready` | the payout goes to the `claimer` less the signed `claimTip`, which goes to the sender when it is not the claimer; `fee` is credited to the cashier, and the half is published (`HalfRevealed`) |
+| `refund(halfLocker)` | anyone, **with the depositor's half** | before `readyBy` while no mark is set, or from `t1` | the whole balance returns to the `locker`, the half is published (`HalfRevealed`) |
+| `decline()` | only the `claimer` | while no `ready` mark is set and the order is open | the whole balance returns to the `locker`; no half is revealed |
+| `rescueStrayEth()` | anyone | **only after the order is closed** | ETH that arrived outside the usual paths goes to the `locker`; it does NOT touch the fee |
+| `rescueToken(address)` | anyone | **only after the order is closed** | the same for an ERC-20, the recipient is also the `locker` |
+| `status()` | all | always | funded, claimed, refunded, balance - in one call |
+| `termsHash()` | all | always | one conditions identifier for both sides, including the view point, `fee`, the recipient and `claimTip` |
 
 The roles are symmetric: in a buy the user deposits XMR and the maker takes it; in a sell it is the other way
 round. The contract does not know about this: there is a `locker` (deposited) and a `claimer` (took by half).
@@ -50,9 +51,8 @@ The reverse direction is covered by a test with swapped roles; it needs no separ
 (`:117-123`), `Ready(address indexed by)` (`:125`) and `StrayRescued(address indexed token,
 address indexed to, uint256 amount)` (`:129`) - one event for both rescue paths: `token == address(0)`
 means native ETH, otherwise it is a token address. From `HalfRevealed` both a claim and a refund are visible
-(the `byClaimer` flag). Only `fund()` is treated separately: it emits nothing, while creation with money in
-one transaction gives `Ready(address(0))` (`:194`) - "Ready with zero" means "the money is deposited", not
-"readiness". For an indexer this is a trap, and the state is read by a `status()` call anyway.
+(the `byClaimer` flag). Creation with money gives `Ready(address(0))` - "Ready with zero" means "the money is
+deposited", not "readiness". For an indexer this is a trap, and the state is read by a `status()` call anyway.
 
 ## What is not here - and that is the point
 
@@ -84,7 +84,7 @@ cases it is the same `locker`.
 | the recipient | the escrow, `feeRecipient` FROM THE ORDER CONDITIONS | signed in the quote; it is credited to them in the cashier |
 | the value in wei | the escrow, `fee` FROM THE ORDER CONDITIONS | `amount * feeBps / 10000`, rounded DOWN; checked against the formula at birth |
 | the maker registry | the escrow, `registry` FROM THE ORDER CONDITIONS | part of `termsHash`; `providerOf(quoteKey)` is checked against the provider |
-| the cashier address | the factory, `feeVault()` | the factory mints it itself; the user does not choose it |
+| the cashier address | the factory, `cashier()` | the factory deploys the one vault in its constructor; the quote names it, the escrow requires that exact address |
 
 Why `claim` rather than funding: in the "take at once" variant (`msg.value == amount + fee`, the fee ours
 immediately) a failed swap would cost the depositor 0.3% for nothing, and the refund would give back only `amount`.
@@ -107,18 +107,18 @@ what counts as "surplus": the depositor receives only what arrived besides the u
 ## There are two deadlines, and the windows do not overlap
 
 * `readyBy` - before it the `locker` marks `ready` ("I see the XMR"). This is a **flag, not a money path**: it pays
-  nothing. A false mark harms whoever set it.
-* `t1` - before it `claim` is allowed and **only with `ready` set**; from `t1` `claim` is forbidden, while
-  `refund` is open to whoever presents the `locker`'s half.
+  nothing. A false mark harms whoever set it. An order cannot be born after its own `readyBy`.
+* `t1` - before it `claim` is allowed: before `readyBy` only with `ready`, from `readyBy` to `t1` even without it;
+  from `t1` `claim` is forbidden, while `refund` is open to whoever presents the `locker`'s half.
 
-The constructor requires `t1 > readyBy` (`:171`), so the `claim` and `refund` windows do not overlap by a single
-second: the "who got there first" race of the previous scheme (`t0`/`t1`) is gone.
+Birth requires `t1 > readyBy`, so the `claim` and `refund` windows do not overlap by a single second: the "who got
+there first" race of the previous scheme (`t0`/`t1`) is gone.
 
-Without a mark after `readyBy` **the refund is open immediately** (decision of 2026-09-30; there used to be a dead zone here):
-`claim` will not go through (`NotReady`), and
-`refund` will not either (`TooEarly`). This is not an oversight but the price of the protection: the contract cannot
-see Monero, so the right to claim is opened not by time but by the depositor's confirmation - otherwise the claimer could take the ETH
-without sending a single atom of XMR (`.hermes/docs/27-half-release-by-settlement.md`).
+Before `readyBy`, a `refund` is open **while no mark is set** (decision of 2026-09-30; there used to be a dead zone
+here). After a mark, the claimer alone may take the ETH until `t1`; the depositor's refund returns at `t1`. This is
+not an oversight but the price of the protection: the contract cannot see Monero, so the claim opens without the
+mark after `readyBy`; otherwise the claimer could take the ETH without sending a single atom of XMR
+(`.hermes/docs/27-half-release-by-settlement.md`).
 
 ## Rescuing surplus: why only after closing and why always to the depositor
 
@@ -177,24 +177,21 @@ reentry there is nothing left to transfer (`NothingToRescue`), and in the token 
   at all (by design), and `rescueStrayEth` with no surplus and `rescueToken` with no tokens refuse
   (`NothingToRescue`). If an order **never** closes, the surplus stays on the contract: an order can be closed
   only by `claim`/`refund`, and `refund` requires the depositor's half.
-* **`termsHash` does not cover the depositor's view point** (`edViewPointLocker`, `:91`): it is not in the formula
-  (`:344-348`), although the field is part of the order and affects the Monero address. Whoever relies only on
-  `termsHash` does not check this field - it must be compared separately. Awaiting a decision on the contract.
-* **The contract has no upper bounds:** any amount, deadlines in the past are allowed. The client holds them
-  (`www/js/evm/escrow.js:orderTerms`, pre-sign guards); the contract protects the money, but not against a
-  foolish order.
+* **`termsHash` covers the depositor's view point** (`edViewPointLocker`): it is part of the formula, so a side that
+  compares only `termsHash` sees a changed view point. The field still must be used when assembling the Monero
+  address; the hash binds it, it does not interpret it.
+* **The contract has bounds on the terms it can check:** `readyBy` must be in the future at birth, `t1 > readyBy`,
+  the fee must equal `amount * feeBps / 10000`, and the tip must fit the payout. It still does not bound the amount
+  itself or the length of the windows; the client holds those (`www/js/evm/escrow.js:orderTerms`, pre-sign guards).
 
-**Fixed (it was a hole found by the audit).** `fund()` (`:206-212`) used to look only at `funded` and
-not notice `claimed`/`refunded`, while `refund()` does not require `funded`. That pair was enough to deposit ETH into an already
-closed order: a refund on an unfunded order closed it ("a refund of zero"), after which a deposit was accepted - and the money was **locked**,
-because `claim` and `refund` were rejected by the `AlreadyClosed` flag, and `ready` is not set on a closed order.
-Now `fund` rejects a closed order (`:208`), and the state check comes before the amount check, so the reason is named precisely (`AlreadyClosed`, not
-`WrongAmount`). The behaviour is pinned by `testFundRefusesClosedOrder`, and the fix requires a redeploy.
+**Creation and funding are one transaction.** There is no `fund()` any more: `createOrderAndFund` deploys the clone
+and sends the exact required value in the same call. An order therefore cannot be funded twice, and a refund cannot
+close an empty shell that a later deposit could re-open.
 
 ## Tests
 
 ```bash
-forge test --root mvp/contracts      # 118 tests: the unit suite plus a short invariant campaign
+forge test --root mvp/contracts      # the unit suite plus a short invariant campaign
 npm run test:contracts               # the same via npm
 npm test                             # will run this too, if forge is in PATH
 ```
@@ -249,7 +246,6 @@ copy entered the tree; the control run of the unmodified copy is `33 passed; 0 f
 | removed `if (!claimed && !refunded) revert NotClosed();` in `rescueStrayEth` (`:278`) | `32 passed; 1 failed` | `testRescueRefusedWhileOrderIsOpen` |
 | removed the same in `rescueToken` (`:315`) | `32 passed; 1 failed` | `testTokenRescueRefusedWhileOrderIsOpen` |
 | removed it in **both** paths at once | `31 passed; 2 failed` | both tests above |
-| removed `if (claimed || refunded) revert AlreadyClosed();` in `fund` (`:208`) | `32 passed; 1 failed` | `testFundRefusesClosedOrder` |
 | removed the `token.code.length` check (`:320`) | `32 passed; 1 failed` | `testTokenRescueRejectsNonToken` |
 | removed the `false` check on the token's answer (`:336-337`) | `32 passed; 1 failed` | `testTokenRescueRefusesLyingToken` |
 | removed the `code.length` check **and** the precompiled `0x02` case | `33 passed; 0 failed` | **the mutant survived** - which proves the `0x02` case in the test carries weight |
@@ -261,29 +257,21 @@ tells a working guard from its absence. Earlier mutants (the removed `NotFunded`
 
 ## The deployment order: what counts as success
 
-0. **The fee is set AT DEPLOYMENT, not after.** The script reads `FEE_RECIPIENT` (mandatory) and `FEE_BPS`
-   (default 30 = 0.30%) from the environment:
+0. **The factory and its vault are deployed together.** `Deploy.s.sol` deploys `NinseiEscrowFactory`; its constructor
+   deploys the implementation and the one `NinseiFeeVault`, and the script returns `factory`, `cashier()` and the
+   optional registry. There is no fee environment variable: the rate and recipient are signed into every quote.
 
    ```bash
-   PRIVATE_KEY=... FEE_RECIPIENT=0x... FEE_BPS=30 forge script mvp/contracts/script/Deploy.s.sol \
-     --rpc-url <rpc> --broadcast
+   DEPLOY_REGISTRY=true forge script script/Deploy.s.sol \
+     --rpc-url <rpc> --account <account> --sender <address> --broadcast
    ```
 
-   Without `FEE_RECIPIENT` the deployment will not proceed at all (the variable is read strictly; an empty address is not substituted).
-   The rate or the wallet cannot be changed after deployment by any means: the factory and the escrow have no owner. Changing the
-   rate means a new factory deployment and a migration, so a typo is caught here.
-   REPLACED 2026-09-27 for the router: its rate is MUTABLE (`setFee`, same cap), and there are two roles -
-   the owner (`FEE_OWNER`) and the cashier withdrawer (`FEE_WITHDRAWER`). They MAY coincide (the contract does not
-   forbid it), but different is better: the cashier is withdrawn from regularly, so its key is inevitably hot.
-   The immutable factory remains an option: `DEPLOY_IMMUTABLE_FACTORY=1`.
-1. `npm run admin:deploy-contract` - first a dry run, then `--broadcast`. The tool itself refuses if the
-   tree is not on `main`, `main` is behind `origin/main`, or there are uncommitted changes in `mvp/contracts`
-   (a deliberate bypass is `--any-branch`, and it is printed as a warning).
-2. After sending - `npm run check:deployed` (for a specific commit use `--ref=<commit>`): it compares the code on
-   the chain with the tree's build and returns 0 only if it is the same code (a difference exactly in the build's metadata
-   signature is allowed with an explicit caveat), otherwise - 1 and "A DIFFERENT CODE IS DEPLOYED".
-3. A deployment is declared successful only with the output of `check:deployed` in hand: from which commit the
-   code on the chain was built is not something the tool determines - it answers only the question "does it match the build here".
+1. A GitHub Release is the deploy trigger (see below). The release workflow runs the security gate first, deploys
+   from the tagged commit, writes `deployments/<chainId>.json` and opens a pull request with the manifest.
+2. The manifest carries the tag, commit, compiler, factory, cashier, registry, implementation and implementation
+   code hash. The workflow reads `factory.cashier()` because the vault is created inside the factory's constructor.
+3. A deployment is declared successful only after the address manifest is merged and the factory's `cashier()`,
+   `implementation()` and `implementationCodeHash()` match the manifest. A client checks the same three values.
 
 ## Releasing: a tag deploys, a PR records the addresses
 
@@ -331,16 +319,18 @@ but not the manifest PR. Set `broadcast: true` and type `deploy-<network>` to se
    settling at all. No decision has been made, there is no code - and it is an OPTION, not a requirement: without it the protection
    rests on the pre-sign checks.
 
-6. **PENDING THE NEXT REDEPLOY - NOT ON CHAIN YET.** `createOrderAndFundByDepositor` was removed from the
-   factory. The same redeploy also carries the signed depositor fields: `commitHalfLocker`, `edPointLocker` and
-   `edViewPointLocker` are now part of the order quote, and `createOrderAndFund`/`predict` no longer take them as
-   separate arguments. One signed quote names exactly one escrow. With it, one address could pay while the refund went to another (`locker`) - a hop between two
-   addresses that analytics vendors read as a mixing method - and the path bypassed the node's denylist check
-   at firm-quote time, which looks at the `locker` of the signed request. `createOrderAndFund` is left as it is:
-   there the payer and the refund recipient are always the same address (`msg.sender`). The same redeploy
-   carries the escrow's new `decline` (section "Tests"): the claimer may close an open order while no XMR has
-   gone out, and the whole balance returns to the `locker`. THE NODE KNOWS THIS FROM ITS OWN RECORD: it writes the
-   txid of its payout together with the signed transaction before relaying and afterwards looks up exactly that
-   txid. No record means no payout was made, and a recorded txid the wallet does not know means neither a decline
-   nor a payment until that same transaction is re-broadcast. A search of the wallet by the deal's Monero address
-   is NOT this rule: a reused address would let a payout for an older deal be mistaken for this one.
+6. **DEPLOYED IN `contracts-testnet-2026.11.03-fix`.** `createOrderAndFundByDepositor` is gone. The signed
+   depositor fields `commitHalfLocker`, `edPointLocker` and `edViewPointLocker` are part of the order quote, and
+   `createOrderAndFund`/`predict` no longer take them as separate arguments. One signed quote names one escrow:
+   since #53 the escrow accepts only `v` 27/28, so the raw 0/1 form cannot create a second address from the same
+   signature. The escrow also has `decline`: the claimer may close an open order while no XMR has gone out, and
+   the whole balance returns to the `locker`. THE NODE KNOWS THIS FROM ITS OWN RECORD: it writes the txid of its
+   payout together with the signed transaction before relaying and afterwards looks up exactly that txid. No
+   record means no payout was made, and a recorded txid the wallet does not know means neither a decline nor a
+   payment until that same transaction is re-broadcast. A search of the wallet by the deal's Monero address is
+   NOT this rule: a reused address would let a payout for an older deal be mistaken for this one.
+
+7. **NEXT REDEPLOY (#53).** The factory now deploys its one fee vault in the constructor and the escrow requires
+   the quote's `cashier` to equal `factory.cashier()`; another vault is refused even when its runtime code is
+   canonical. Birth also refuses a commitment whose low 160 bits are zero, an order created after its `readyBy`,
+   and a second `markReady` now names `AlreadyReady`. The next deployment must be built from this commit.
