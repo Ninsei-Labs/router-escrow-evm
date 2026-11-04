@@ -84,6 +84,39 @@ contract ReentrantClaimer {
 /// recipient halts settlement - if paying them DIRECTLY. That is exactly why the fee goes to the cashier.
 contract RefusingTaker {}
 
+/// @dev A CLAIM SENDER THAT REFUSES THE TIP. The tip goes to `msg.sender`, not to the claimer; a contract without
+/// `receive()` makes the tip transfer fail, and the whole claim must revert, leaving the order open.
+contract RefusingTipSender {
+    function claim(NinseiEscrow escrow, bytes32 half) external {
+        escrow.claim(half);
+    }
+}
+
+/// @dev A CLAIM SENDER THAT RE-ENTERS FROM THE TIP CALLBACK. `claimed` is set before the tip is sent, so the
+/// inner claim must hit `AlreadyClosed`; the outer claim still pays the claimer and takes exactly one tip.
+contract ReentrantTipSender {
+    NinseiEscrow public escrow;
+    bytes32 public half;
+    bool public innerReverted;
+    bool private entered;
+
+    function claim(NinseiEscrow escrow_, bytes32 half_) external {
+        escrow = escrow_;
+        half = half_;
+        escrow_.claim(half_);
+    }
+
+    receive() external payable {
+        if (entered) return;
+        entered = true;
+        try escrow.claim(half) {
+            innerReverted = false;
+        } catch {
+            innerReverted = true;
+        }
+    }
+}
+
 /// @dev A TWIN cashier (#122): it HAS `depositFor`, but the code is different and the call REVERTS. It is exactly
 /// with such a cashier that a depositor broke the maker's `claim`: the failed transaction carried the half in the
 /// calldata, the other side assembled the key and took the XMR, and the ETH was returned via `refund`. The escrow
@@ -871,6 +904,49 @@ contract NinseiEscrowTest {
         require(address(escrow).balance == 0, "the escrow must be empty after the split");
     }
 
+    /// @dev A TIP SENDER THAT REFUSES ETH CANNOT TAKE THE CLAIM HALF-WAY. The tip is paid before the claimer's
+    /// payout; a failed tip call reverts the whole claim, so the half is not published and the order stays open.
+    function testRefusingTipSenderStopsTheClaim() public {
+        OrderQuote.Quote memory q = sellQuote(AMOUNT, FEE_BPS, FEE_TO);
+        q.claimTip = 0.01 ether;
+        vm.deal(address(this), AMOUNT);
+        NinseiEscrow escrow = createWith(q, commitOf(HALF_LOCKER), AMOUNT);
+        vm.prank(providerAddr());
+        escrow.markReady();
+        vm.warp(MID);
+        RefusingTipSender sender = new RefusingTipSender();
+        bool fails;
+        try sender.claim(escrow, HALF_CLAIMER) {
+            fails = false;
+        } catch {
+            fails = true;
+        }
+        require(fails, "a refusing tip sender must make the claim revert");
+        require(!escrow.claimed(), "the failed claim must not close the order");
+        require(escrow.revealedHalf() == bytes32(0), "the failed claim must not reveal the half");
+        require(address(escrow).balance == AMOUNT, "the deposit must stay in the escrow");
+    }
+
+    /// @dev A TIP SENDER THAT RE-ENTERS FROM THE TIP CALLBACK CANNOT CLAIM TWICE. `claimed` is set before the tip
+    /// transfer; the inner claim is refused, while the outer claim pays the claimer and takes one tip.
+    function testReentrantTipSenderCannotClaimTwice() public {
+        OrderQuote.Quote memory q = sellQuote(AMOUNT, FEE_BPS, FEE_TO);
+        uint256 fee = AMOUNT * FEE_BPS / 10000;
+        q.claimTip = 0.01 ether;
+        vm.deal(address(this), AMOUNT);
+        NinseiEscrow escrow = createWith(q, commitOf(HALF_LOCKER), AMOUNT);
+        vm.prank(providerAddr());
+        escrow.markReady();
+        vm.warp(MID);
+        ReentrantTipSender sender = new ReentrantTipSender();
+        uint256 claimerBefore = USER.balance;
+        sender.claim(escrow, HALF_CLAIMER);
+        require(sender.innerReverted(), "the inner claim must hit AlreadyClosed");
+        require(escrow.claimed(), "the outer claim must close the order");
+        require(USER.balance == claimerBefore + AMOUNT - fee - q.claimTip, "the claimer must be paid once");
+        require(address(sender).balance == q.claimTip, "the sender must take exactly one tip");
+    }
+
     /// @dev THE TIP IS INSIDE `termsHash`, NOT ONLY THE EIP-712 DIGEST. The hash is compared against a mirror of the
     /// formula: an implementation that hashes a zero tip instead of `_claimTip()` stops matching this equality.
     function testClaimTipIsBoundIntoTermsHash() public {
@@ -957,6 +1033,31 @@ contract NinseiEscrowTest {
         vm.deal(address(this), amount);
         bool fails = !tryCreate(q, commitOf(HALF_LOCKER), amount);
         require(fails, "a tip above the payout must be rejected at birth");
+    }
+
+    /// @dev FUZZ: the tip split stays exact when the order carries a fee. The fee is deducted before the tip bound,
+    /// so a fee-bearing order must not let the sender take the fee or the claimer lose more than the tip.
+    function testFuzzClaimTipSplitWithFeeIsExact(uint256 amount, uint16 bps, uint256 tip) public {
+        amount = clamp(amount, 1, 1e24);
+        bps = uint16(clamp(uint256(bps), 0, 200));
+        uint256 fee = amount * bps / 10000;
+        tip = clamp(tip, 0, amount - fee);
+        OrderQuote.Quote memory q = sellQuote(amount, bps, FEE_TO);
+        q.claimTip = tip;
+        vm.deal(address(this), amount);
+        NinseiEscrow escrow = createWith(q, commitOf(HALF_LOCKER), amount);
+        vm.prank(providerAddr());
+        escrow.markReady();
+        vm.warp(MID);
+        uint256 senderBefore = STRANGER.balance;
+        uint256 claimerBefore = USER.balance;
+        uint256 vaultBefore = vault.balanceOf(FEE_TO);
+        vm.prank(STRANGER);
+        escrow.claim(HALF_CLAIMER);
+        require(STRANGER.balance == senderBefore + tip, "the sender must take exactly the tip");
+        require(USER.balance == claimerBefore + amount - fee - tip, "the claimer must take the payout less the tip");
+        require(vault.balanceOf(FEE_TO) == vaultBefore + fee, "the fee must be credited in full");
+        require(address(escrow).balance == 0, "the escrow must be empty");
     }
 
     function testClaimRejectsWrongHalf() public {
