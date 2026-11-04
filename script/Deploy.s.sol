@@ -3,7 +3,6 @@ pragma solidity ^0.8.24;
 
 import {NinseiEscrowFactory} from "../NinseiEscrowFactory.sol";
 import {NinseiMakerRegistry} from "../NinseiMakerRegistry.sol";
-import {NinseiFeeVault} from "../NinseiFeeVault.sol";
 
 /// @dev A minimal Foundry cheat-code interface. Declared here rather than taken from forge-std, by the same
 /// rule as in the tests: the project has zero external dependencies, scripts included.
@@ -17,9 +16,9 @@ interface Vm {
 ///
 /// WHAT CHANGED. The fee router is gone: the rate and the recipient are now part of the SIGNED order conditions
 /// (decision #76), so the factory has nothing and no reason to configure - it deploys without arguments.
-/// THE FACTORY DOES NOT MINT THE CASHIER (#103): the cashier address arrives in the QUOTE itself (field `cashier`)
-/// and is part of `termsHash`. What is deployed here is ONE interface cashier - the very address the interface
-/// names in quotes, so that the fee from all makers is collected in one place.
+/// THE FACTORY OWNS THE CASHIER. Its constructor deploys ONE NinseiFeeVault and exposes it as `cashier()`; an
+/// escrow refuses a quote that names any other address, so a look-alike vault with crafted storage cannot make a
+/// claim revert (#53 item 1). The deploy script reads the vault from the factory instead of deploying a second one.
 ///
 /// Run (dry-run):
 ///   forge script mvp/contracts/script/Deploy.s.sol --rpc-url <rpc> --sender <address>
@@ -33,10 +32,9 @@ contract Deploy {
     function run() external returns (address factory, address registry, address cashier) {
         bool alsoRegistry = vm.envOr("DEPLOY_REGISTRY", false);
         vm.startBroadcast();
-        factory = address(new NinseiEscrowFactory());
-        // THE INTERFACE CASHIER: one for all makers, ownerless, credited per recipient. Its address goes
-        // into the quote (field `cashier`), not taken from the factory.
-        cashier = address(new NinseiFeeVault());
+        NinseiEscrowFactory escrowFactory = new NinseiEscrowFactory();
+        factory = address(escrowFactory);
+        cashier = escrowFactory.cashier();
         if (alsoRegistry) {
             registry = address(new NinseiMakerRegistry());
         }

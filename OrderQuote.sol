@@ -144,8 +144,9 @@ library OrderQuote {
         pure
         returns (address)
     {
-        // Accept both conventions for v (0/1 and 27/28): a wallet and a library may hand over either.
-        if (v < V_OFFSET) v += V_OFFSET;
+        // ONLY THE CANONICAL 27/28 FORM. Normalising 0/1 to 27/28 would give one signed quote two valid wire forms:
+        // the raw `sigV` is part of the clone's init code, so `(r, s, 27)` and `(r, s, 0)` would produce two escrow
+        // addresses from one signature (#53 item 2). The SDK and the node already send 27/28.
         if (v != V_OFFSET && v != V_ALTERNATE) return address(0);
         if (uint256(s) > SECP256K1N_DIV_2) return address(0);
         if (r == bytes32(0) || s == bytes32(0)) return address(0);

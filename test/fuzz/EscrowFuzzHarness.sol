@@ -114,7 +114,7 @@ contract EscrowFuzzHarness {
         registry = new FuzzRegistry();
         registry.setProviderOf(provider, provider);
         factory = new NinseiEscrowFactory();
-        vault = new NinseiFeeVault();
+        vault = NinseiFeeVault(factory.cashier());
         strayToken = new FuzzToken();
         badToken = new FuzzBadToken();
 

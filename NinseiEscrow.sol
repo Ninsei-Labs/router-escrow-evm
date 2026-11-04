@@ -2,7 +2,6 @@
 pragma solidity 0.8.38;
 
 import {OrderQuote} from "./OrderQuote.sol";
-import {NinseiFeeVault} from "./NinseiFeeVault.sol";
 
 /// @notice What the escrow asks the REGISTRY named in the order conditions: whose quote key this is.
 /// @dev The minimal interface is declared here rather than in a separate file: the escrow does not "know"
@@ -10,6 +9,14 @@ import {NinseiFeeVault} from "./NinseiFeeVault.sol";
 /// There can be any number of registries, and anyone deploys their own without protocol changes.
 interface IMakerRegistry {
     function providerOf(address key) external view returns (address);
+}
+
+/// @notice What the escrow asks the FACTORY that called `initialize`: the one fee vault of this factory.
+/// @dev The quote still carries the cashier field, so it stays inside the signature and `termsHash`; the factory
+/// says which address is the real one, and the escrow requires the two to agree. A code hash alone is not enough:
+/// a contract with canonical runtime code can carry crafted storage and make `depositFor` revert after the payout.
+interface ICashierSource {
+    function cashier() external view returns (address);
 }
 
 /// @notice What the escrow asks the CASHIER: credit the fee to the recipient. Sending it directly is not
@@ -550,9 +557,15 @@ contract NinseiEscrow {
         // 4b) THE FEE CASHIER - FROM THE SIGNED ORDER CONDITIONS (#103). An empty address would mean there is
         //     nowhere to credit the fee: a refusal, not "we will credit it into the void".
         if (quote.cashier == address(0)) revert BadCashier();
-        // 4c) THE CASHIER MUST BE AN INSTANCE OF THE CANONICAL NinseiFeeVault (#122): a foreign code's refusal
-        //     must not obstruct the claim and the reveal.
-        if (quote.cashier.codehash != keccak256(type(NinseiFeeVault).runtimeCode)) revert BadCashier();
+        // 4c) THE CASHIER MUST BE THE ONE VAULT OF THE FACTORY THAT CALLED US (#53 item 1). Comparing code hashes
+        //     was not enough: a contract with the canonical vault runtime can carry crafted storage and make
+        //     `depositFor` revert after the payout, leaving the claimer's half in the reverted calldata. The
+        //     factory deploys the vault in its constructor and answers `cashier()`; address equality binds the
+        //     storage that no code hash can see.
+        (bool okCashier, bytes memory cashierReply) =
+            msg.sender.staticcall(abi.encodeWithSelector(ICashierSource.cashier.selector));
+        if (!okCashier || cashierReply.length != WORD_SIZE) revert BadCashier();
+        if (abi.decode(cashierReply, (address)) != quote.cashier) revert BadCashier();
         // 5) ORDER CONDITIONS. An order without a commitment or a point is a broken deal. The deadlines must agree:
         //    readyBy strictly before t1, otherwise a window would return where a claim and a refund are valid at once.
         if (quote.locker == address(0) || quote.claimer == address(0) || quote.claimer == quote.locker) {
@@ -561,8 +574,17 @@ contract NinseiEscrow {
         if (quote.commitHalfClaimer == bytes32(0) || quote.edPointClaimer == bytes32(0)) revert BadTerms();
         if (commitHalfLocker_ == bytes32(0) || edPointLocker_ == bytes32(0)) revert BadTerms();
         if (edViewPointLocker_ == bytes32(0)) revert BadTerms();
+        // A COMMITMENT WITH ZERO LOW 160 BITS OPENS WITH THE HALF 0. `halfMatchesCommit` compares exactly those
+        // bits of `ecrecover(0, 27, Gx, 0)`, which is the zero address. Refuse such a commitment at birth, for both
+        // sides, so the half 0 cannot be a valid reveal.
+        if (uint160(uint256(quote.commitHalfClaimer)) == 0) revert BadTerms();
+        if (uint160(uint256(commitHalfLocker_)) == 0) revert BadTerms();
         if (quote.amount == 0) revert BadTerms();
+        // AN ORDER CANNOT BE BORN INSIDE ITS OWN CLAIM WINDOW. A quote signed before `readyBy` must be created
+        // before it too; otherwise it would be claimable at once without a ready mark. `validUntil` bounds the
+        // signature, not the order, so it is deliberately not tied to `readyBy` here.
         if (quote.readyBy == 0 || quote.t1 <= quote.readyBy) revert BadTerms();
+        if (quote.readyBy <= block.timestamp) revert BadTerms();
         // 6) THE FEE - FROM THE SIGNED CONDITIONS, WITH ONE FORMULA.
         if (quote.feeBps > MAX_FEE_BPS) revert FeeTooHigh(quote.feeBps);
         if (quote.fee != quote.amount * quote.feeBps / BPS_DENOMINATOR) revert BadFee();
@@ -614,9 +636,9 @@ contract NinseiEscrow {
     function markReady() external onlyClone {
         if (msg.sender != _locker()) revert NotLocker();
         if (!funded) revert NotFunded();
+        if (ready) revert AlreadyReady();
         if (claimed || refunded) revert AlreadyClosed();
         if (block.timestamp >= _readyBy()) revert ReadyWindowClosed();
-        if (ready) revert AlreadyClosed();
         ready = true;
         emit Ready(msg.sender);
     }
@@ -702,6 +724,9 @@ contract NinseiEscrow {
     /// and if the network will not take it the deal stays open and the node reports an error to the operator.
     /// A search by the deal's Monero address is NOT this rule: an address can be reused, and a payout for an older
     /// deal would then be mistaken for this one.
+    /// AFTER `t1` A DECLINE IS STILL ALLOWED. The claim window is closed, and a refund to the same `locker` is
+    /// already open; the claimer can only accelerate the outcome the locker can obtain anyway, and no half is
+    /// revealed. There is no harm to the locker, so no time check is added here.
     function decline() external onlyClone {
         if (msg.sender != _claimer()) revert NotClaimer();
         if (claimed || refunded) revert AlreadyClosed();

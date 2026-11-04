@@ -7,7 +7,7 @@
 // Usage:
 //   node tools/deploy-manifest.mjs --run broadcast/Deploy.s.sol/421614/run-latest.json \
 //     --network arbitrum-sepolia --tag contracts-testnet-2026.10.21 --commit <sha> --compiler 0.8.38 \
-//     --implementation 0x... --codehash 0x... --out deployments/421614.json
+//     --implementation 0x... --codehash 0x... --cashier 0x... --out deployments/421614.json
 
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
@@ -30,6 +30,9 @@ const commit = arg("commit");
 const compiler = arg("compiler");
 const implementation = arg("implementation");
 const codehash = arg("codehash");
+// The factory deploys its fee vault inside the constructor, so the vault is not a top-level CREATE in the
+// broadcast. The deploy workflow reads `cashier()` from the factory and passes it here.
+const cashierArg = process.argv.includes("--cashier") ? arg("cashier") : null;
 const out = arg("out");
 
 if (!addressPattern.test(implementation)) throw new Error(`not an address: ${implementation}`);
@@ -43,16 +46,14 @@ const created = (run.transactions || []).filter(
 
 const byName = new Map(created.map((entry) => [entry.contractName, entry]));
 const factory = byName.get("NinseiEscrowFactory");
-const cashier = byName.get("NinseiFeeVault");
+const nestedCashier = byName.get("NinseiFeeVault");
 const registry = byName.get("NinseiMakerRegistry");
 
-for (const [name, entry] of [
-  ["NinseiEscrowFactory", factory],
-  ["NinseiFeeVault", cashier],
-]) {
-  if (!entry) throw new Error(`the broadcast file has no ${name}`);
-  if (!addressPattern.test(entry.contractAddress)) throw new Error(`not an address: ${entry.contractAddress}`);
-}
+if (!factory) throw new Error("the broadcast file has no NinseiEscrowFactory");
+if (!addressPattern.test(factory.contractAddress)) throw new Error(`not an address: ${factory.contractAddress}`);
+if (cashierArg !== null && !addressPattern.test(cashierArg)) throw new Error(`not an address: ${cashierArg}`);
+if (cashierArg === null && !nestedCashier) throw new Error("the broadcast file has no NinseiFeeVault");
+const cashierAddress = cashierArg === null ? nestedCashier.contractAddress : cashierArg;
 
 const manifest = {
   schema: 1,
@@ -63,7 +64,7 @@ const manifest = {
   compiler,
   deployedAt: new Date(Number(run.timestamp)).toISOString(),
   factory: { address: factory.contractAddress, transaction: factory.hash },
-  cashier: { address: cashier.contractAddress, transaction: cashier.hash },
+  cashier: { address: cashierAddress, transaction: factory.hash },
   registry: registry ? { address: registry.contractAddress, transaction: registry.hash } : null,
   implementation: { address: implementation, codehash },
   transactions: created.map((entry) => ({

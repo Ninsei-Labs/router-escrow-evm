@@ -2,6 +2,7 @@
 pragma solidity 0.8.38;
 
 import {NinseiEscrow} from "./NinseiEscrow.sol";
+import {NinseiFeeVault} from "./NinseiFeeVault.sol";
 import {OrderQuote} from "./OrderQuote.sol";
 
 /// @title NinseiEscrowFactory - creation of one order's escrow
@@ -10,8 +11,9 @@ import {OrderQuote} from "./OrderQuote.sol";
 /// @dev THE FACTORY HAS NO FEE SETTINGS. The rate and the recipient are part of the SIGNED order conditions
 /// (decision #76) and the escrow takes them from there. The rate cap - the only constant - is held by the escrow.
 /// The maker registry is likewise an ORDER parameter (decision 13) that the factory does not know.
-/// @dev THE FACTORY DOES NOT MINT THE CASHIER. The cashier address arrives in the QUOTE itself (field `cashier`)
-/// and is part of `termsHash` (#103).
+/// @dev THE FACTORY DOES NOT MINT A CASHIER PER ORDER. It deploys ONE NinseiFeeVault in its constructor and names
+/// it in `cashier()`. A quote must name that exact address; an escrow refuses any other vault, even one with the
+/// same runtime code and crafted storage (#53 item 1).
 /// @dev SINCE ISSUE #114 EVERY ORDER IS A CLONE. The factory deploys ONE implementation of NinseiEscrow in its
 /// constructor and then, per order, an EIP-1167 minimal proxy of it (CREATE2). The conditions (the signed quote,
 /// which carries the depositor's three fields, and the signature) are appended to the clone's RUNTIME CODE, so the escrow reads
@@ -72,15 +74,20 @@ contract NinseiEscrowFactory {
     /// must equal. Recorded at deployment so the factory can re-check it on every creation, and read by clients
     /// so they check exactly what the factory checks.
     bytes32 public implementationCodeHash;
+    /// @notice The one fee vault this factory names. Deployed here, in the constructor, so no caller can choose a
+    /// look-alike vault for an order. It is readable by clients and is the only cashier an escrow of this factory
+    /// accepts.
+    address public cashier;
 
-    /// @dev THE IMPLEMENTATION IS BORN HERE, ONCE PER FACTORY. The factory still takes no arguments: both its
-    /// code-derived hash and the implementation's address are part of the code the interface policy checks.
+    /// @dev THE IMPLEMENTATION AND THE CASHIER ARE BORN HERE, ONCE PER FACTORY. The factory still takes no arguments:
+    /// both its code-derived hash and the implementation's address are part of the code the interface policy checks.
     /// NinseiEscrow has no constructor arguments and NO IMMUTABLE FIELDS, so its runtime code (and therefore its
     /// code hash) is the same on every network: the value stored here is a protocol constant, not a per-deployment one.
     constructor() {
         NinseiEscrow impl = new NinseiEscrow();
         implementation = address(impl);
         implementationCodeHash = keccak256(type(NinseiEscrow).runtimeCode);
+        cashier = address(new NinseiFeeVault());
     }
 
     /// @notice The EIP-712 domain separator under which THIS factory's quotes are signed. The answer is public so

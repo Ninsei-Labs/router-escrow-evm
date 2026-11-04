@@ -213,9 +213,10 @@ contract NinseiEscrowTest {
         // registry, because the registry address is named in the ORDER CONDITIONS, not in a contract setting.
         registry = address(new TestRegistry());
         TestRegistry(registry).setProviderOf(providerAddr(), providerAddr());
-        vault = new NinseiFeeVault();
-        // THE ONE SHARED FACTORY: it deploys the single implementation and mints one EIP-1167 clone per order.
+        // THE ONE SHARED FACTORY: it deploys the single implementation and the single fee vault, and mints one
+        // EIP-1167 clone per order. The quote must name the factory's own vault (#53 item 1).
         factory = new NinseiEscrowFactory();
+        vault = NinseiFeeVault(factory.cashier());
     }
 
     // --- assembling the signed quote -------------------------------------------------------
@@ -571,6 +572,8 @@ contract NinseiEscrowTest {
         // halves of the check meaningful.
         vm.warp(1_000_000_000);
         OrderQuote.Quote memory q = buyQuote(AMOUNT, 0, FEE_TO);
+        q.readyBy = uint64(block.timestamp + 1_000);
+        q.t1 = q.readyBy + 1_000;
         q.validUntil = uint64(block.timestamp) - 1; // one second earlier: one scale - seconds
         vm.deal(address(this), AMOUNT);
         bool fails;
@@ -579,6 +582,8 @@ contract NinseiEscrowTest {
 
         // Control from both sides: a validity exactly on the boundary is accepted.
         OrderQuote.Quote memory ok = buyQuote(AMOUNT, 0, FEE_TO);
+        ok.readyBy = uint64(block.timestamp + 1_000);
+        ok.t1 = ok.readyBy + 1_000;
         ok.validUntil = uint64(block.timestamp);
         vm.deal(address(this), AMOUNT);
         NinseiEscrow escrow = createWith(ok, commitOf(HALF_LOCKER), AMOUNT);
@@ -636,37 +641,43 @@ contract NinseiEscrowTest {
     // 3) ORDER CONDITIONS
     // =====================================================================================
 
+    /// @dev Every case starts from a VALID depositor commitment and a valid point, then breaks exactly one
+    /// field. The old helper passed `bytes32(0)` as the locker commitment, so every case reverted there and the
+    /// seven named refusals below were never reached (#53 item 7).
     function expectRevertOnCreate(
         bytes32 commitB,
         bytes32 ptB,
-        bytes32,
-        /* viewPt: intentionally unused - this refusal check does not read the view point */
+        bytes32 viewPt,
         uint256 amt,
         uint64 readyBy,
-        uint64 t1
-    )
-        private
-    {
+        uint64 t1,
+        bytes4 expected
+    ) private {
         OrderQuote.Quote memory q = buyQuote(amt, 0, FEE_TO);
         q.commitHalfClaimer = commitB;
         q.edPointClaimer = ptB;
+        q.edViewPointLocker = viewPt;
+        q.commitHalfLocker = commitOf(HALF_LOCKER);
         q.readyBy = readyBy;
         q.t1 = t1;
-        vm.deal(address(this), amt + 1);
-        bool fails;
-        fails = !tryCreate(q, bytes32(0), amt);
-        require(fails, "broken terms must be rejected");
+        (bytes32 r, bytes32 s, uint8 v) = signFor(q, address(factory));
+        vm.deal(q.locker, amt + 1);
+        vm.prank(q.locker);
+        vm.expectRevert(expected);
+        factory.createOrderAndFund{value: amt == 0 ? 1 : amt}(q, r, s, v);
     }
 
     function testBadTermsRejected() public {
         bytes32 cB = commitOf(HALF_CLAIMER);
-        expectRevertOnCreate(cB, PT_CLAIMER, PT_VIEW_LOCKER, 0, READY_BY, T1); // zero amount
-        expectRevertOnCreate(bytes32(0), PT_CLAIMER, PT_VIEW_LOCKER, AMOUNT, READY_BY, T1); // no commitment B
-        expectRevertOnCreate(cB, bytes32(0), PT_VIEW_LOCKER, AMOUNT, READY_BY, T1); // no point B
-        expectRevertOnCreate(cB, PT_CLAIMER, bytes32(0), AMOUNT, READY_BY, T1); // no view point
-        expectRevertOnCreate(cB, PT_CLAIMER, PT_VIEW_LOCKER, AMOUNT, 0, T1); // no readiness deadline
-        expectRevertOnCreate(cB, PT_CLAIMER, PT_VIEW_LOCKER, AMOUNT, T1, T1); // the deadlines coincide
-        expectRevertOnCreate(cB, PT_CLAIMER, PT_VIEW_LOCKER, AMOUNT, T1, READY_BY); // the deadlines are swapped
+        expectRevertOnCreate(cB, PT_CLAIMER, PT_VIEW_LOCKER, 0, READY_BY, T1, NinseiEscrow.BadTerms.selector);
+        expectRevertOnCreate(
+            bytes32(0), PT_CLAIMER, PT_VIEW_LOCKER, AMOUNT, READY_BY, T1, NinseiEscrow.BadTerms.selector
+        );
+        expectRevertOnCreate(cB, bytes32(0), PT_VIEW_LOCKER, AMOUNT, READY_BY, T1, NinseiEscrow.BadTerms.selector);
+        expectRevertOnCreate(cB, PT_CLAIMER, bytes32(0), AMOUNT, READY_BY, T1, NinseiEscrow.BadTerms.selector);
+        expectRevertOnCreate(cB, PT_CLAIMER, PT_VIEW_LOCKER, AMOUNT, 0, T1, NinseiEscrow.BadTerms.selector);
+        expectRevertOnCreate(cB, PT_CLAIMER, PT_VIEW_LOCKER, AMOUNT, T1, T1, NinseiEscrow.BadTerms.selector);
+        expectRevertOnCreate(cB, PT_CLAIMER, PT_VIEW_LOCKER, AMOUNT, T1, READY_BY, NinseiEscrow.BadTerms.selector);
 
         // Control: correct conditions must be accepted, otherwise the checks above mean nothing.
         NinseiEscrow ok = fundedOrder();
@@ -1065,8 +1076,18 @@ contract NinseiEscrowTest {
 
     function testWindowsNeverOverlap() public {
         bool fails = false;
-        // without a mark, BEFORE readyBy: claim NO, refund YES
+        // ALL ORDERS ARE BORN BEFORE THE CLOCK MOVES: a new guard refuses creation after `readyBy`.
         NinseiEscrow a = fundedOrder();
+        NinseiEscrow b = fundedOrder();
+        NinseiEscrow e = fundedOrder();
+        NinseiEscrow c = fundedOrder();
+        NinseiEscrow d = fundedOrder();
+        vm.prank(LOCKER);
+        b.markReady();
+        vm.prank(LOCKER);
+        e.markReady();
+
+        // without a mark, BEFORE readyBy: claim NO, refund YES
         vm.warp(READY_BY - 1);
         try a.claim(HALF_CLAIMER) {
             fails = false;
@@ -1077,13 +1098,6 @@ contract NinseiEscrowTest {
         vm.prank(STRANGER);
         a.refund(HALF_LOCKER);
         require(a.refunded(), "no mark, before readyBy: refund must be open");
-
-        NinseiEscrow b = fundedOrder();
-        vm.prank(LOCKER);
-        b.markReady();
-        NinseiEscrow e = fundedOrder();
-        vm.prank(LOCKER);
-        e.markReady();
 
         // with a mark, BEFORE readyBy: claim YES, refund NO
         vm.warp(READY_BY - 1);
@@ -1098,7 +1112,6 @@ contract NinseiEscrowTest {
         require(b.claimed(), "marked, before readyBy: claim must be open");
 
         // without a mark, IN [readyBy, t1): claim YES, refund NO
-        NinseiEscrow c = fundedOrder();
         vm.warp(MID);
         vm.prank(STRANGER);
         try c.refund(HALF_LOCKER) {
@@ -1111,7 +1124,6 @@ contract NinseiEscrowTest {
         require(c.claimed(), "[readyBy, t1) without a mark: claim must be open");
 
         // without a mark, AFTER t1: claim NO, refund YES
-        NinseiEscrow d = fundedOrder();
         vm.warp(T1);
         try d.claim(HALF_CLAIMER) {
             fails = false;
@@ -1261,6 +1273,7 @@ contract NinseiEscrowTest {
     /// @dev A CLOSED ORDER CANNOT BE DECLINED: neither after a claim nor after a refund.
     function testDeclineForbiddenWhenTheOrderIsClosed() public {
         NinseiEscrow claimedOne = fundedOrder();
+        NinseiEscrow refundedOne = fundedOrder();
         vm.prank(LOCKER);
         claimedOne.markReady();
         vm.warp(MID);
@@ -1274,7 +1287,6 @@ contract NinseiEscrowTest {
         }
         require(fails, "a claimed order cannot be declined");
 
-        NinseiEscrow refundedOne = fundedOrder();
         vm.warp(T1);
         refundedOne.refund(HALF_LOCKER);
         vm.prank(providerAddr());
@@ -1307,6 +1319,7 @@ contract NinseiEscrowTest {
 
     function testClosedOrderStaysClosed() public {
         NinseiEscrow claimedOne = fundedOrder();
+        NinseiEscrow refundedOne = fundedOrder();
         vm.prank(LOCKER);
         claimedOne.markReady();
         vm.warp(MID);
@@ -1320,7 +1333,6 @@ contract NinseiEscrowTest {
         }
         require(fails, "refund after claim must be rejected");
 
-        NinseiEscrow refundedOne = fundedOrder();
         vm.warp(T1);
         refundedOne.refund(HALF_LOCKER);
         vm.warp(MID);
@@ -1907,6 +1919,7 @@ contract NinseiEscrowTest {
     function testOrderCreatedCarriesXmrAmount() public {
         NinseiEscrowFactory freshFactory = new NinseiEscrowFactory();
         OrderQuote.Quote memory q = buyQuote(AMOUNT, 0, FEE_TO);
+        q.cashier = freshFactory.cashier();
         q.locker = address(this);
         q.xmrAmount = XMR_AMOUNT;
         q.salt = keccak256("order-xmr-amount");
@@ -1952,6 +1965,7 @@ contract NinseiEscrowTest {
     function testFactoryPredictsAndFundsInOneTx() public {
         NinseiEscrowFactory freshFactory = new NinseiEscrowFactory();
         OrderQuote.Quote memory q = buyQuote(AMOUNT, 0, FEE_TO);
+        q.cashier = freshFactory.cashier();
         q.locker = address(this); // on the factory, msg.sender deposits
         q.salt = keccak256("order-1");
         // A SIGNATURE UNDER THE FACTORY'S DOMAIN: the escrow takes verifyingContract = msg.sender, that is, the factory address.
@@ -1966,8 +1980,8 @@ contract NinseiEscrowTest {
         (bool funded,,, uint256 balance) = escrow.status();
         require(funded && balance == AMOUNT, "one-transaction funding must work");
         require(escrow.edPointClaimer() == PT_CLAIMER, "the claimer point must be stored");
-        // THE FEE IS CREDITED TO THE CASHIER FROM THE CONDITIONS, NOT TO THE FACTORY'S CASHIER: the factory mints no cashier at all.
-        require(escrow.cashier() == address(vault), "the escrow must take the cashier from the quote's terms");
+        // THE CASHIER IS THE ONE VAULT OF THIS FACTORY, named by the quote and bound to it at birth.
+        require(escrow.cashier() == freshFactory.cashier(), "the escrow must use the factory's vault");
     }
 
     /// @dev ONLY THE LOCKER NAMED IN THE QUOTE MAY DEPOSIT: otherwise one party would send the money while the
@@ -1975,6 +1989,7 @@ contract NinseiEscrowTest {
     function testFactoryRejectsFunderThatIsNotTheQuotedLocker() public {
         NinseiEscrowFactory freshFactory = new NinseiEscrowFactory();
         OrderQuote.Quote memory q = buyQuote(AMOUNT, 0, FEE_TO); // q.locker == LOCKER, while the test deposits
+        q.cashier = freshFactory.cashier();
         (bytes32 r, bytes32 s, uint8 v) = sign(q);
         vm.deal(address(this), AMOUNT);
         bool fails;
@@ -1989,6 +2004,7 @@ contract NinseiEscrowTest {
     function testFactoryRejectsZeroValue() public {
         NinseiEscrowFactory freshFactory = new NinseiEscrowFactory();
         OrderQuote.Quote memory q = buyQuote(AMOUNT, 0, FEE_TO);
+        q.cashier = freshFactory.cashier();
         q.locker = address(this);
         (bytes32 r, bytes32 s, uint8 v) = sign(q);
         bool fails;
@@ -2003,6 +2019,7 @@ contract NinseiEscrowTest {
     function testSameTermsGiveSameAddress() public {
         NinseiEscrowFactory freshFactory = new NinseiEscrowFactory();
         OrderQuote.Quote memory q = buyQuote(AMOUNT, 0, FEE_TO);
+        q.cashier = freshFactory.cashier();
         q.locker = address(this);
         q.salt = keccak256("order-3");
         (bytes32 r, bytes32 s, uint8 v) = signFor(q, address(freshFactory));
@@ -2023,17 +2040,14 @@ contract NinseiEscrowTest {
     function testCashierIsBoundIntoTermsHash() public {
         NinseiEscrowFactory freshFactory = new NinseiEscrowFactory();
         OrderQuote.Quote memory q = buyQuote(AMOUNT, 0, FEE_TO);
+        q.cashier = freshFactory.cashier();
         q.locker = address(this);
         q.salt = keccak256("cashier-order");
-        // THE CASHIER MUST NOW BE A CANONICAL NinseiFeeVault (#122), so "another cashier" is a SECOND instance of the
-        // same code: a different address, the same code, and termsHash must still differ.
-        NinseiFeeVault otherVault = new NinseiFeeVault();
-        q.cashier = address(otherVault);
         (bytes32 r, bytes32 s, uint8 v) = signFor(q, address(freshFactory));
         vm.deal(address(this), AMOUNT);
         address created = freshFactory.createOrderAndFund{value: AMOUNT}(q, r, s, v);
         NinseiEscrow escrow = NinseiEscrow(payable(created));
-        require(escrow.cashier() == address(otherVault), "the quote's cashier must be stored");
+        require(escrow.cashier() == freshFactory.cashier(), "the quote's cashier must be stored");
 
         bytes32 expected = keccak256(
             abi.encode(
@@ -2050,7 +2064,7 @@ contract NinseiEscrowTest {
                 created,
                 block.chainid,
                 registry,
-                address(otherVault),
+                freshFactory.cashier(),
                 uint16(0),
                 uint256(0),
                 FEE_TO,
@@ -2063,12 +2077,14 @@ contract NinseiEscrowTest {
     function testDifferentPointsGiveDifferentTerms() public {
         NinseiEscrowFactory freshFactory = new NinseiEscrowFactory();
         OrderQuote.Quote memory q = buyQuote(AMOUNT, 0, FEE_TO);
+        q.cashier = freshFactory.cashier();
         q.locker = address(this);
         q.salt = keccak256("order-4");
         (bytes32 r, bytes32 s, uint8 v) = signFor(q, address(freshFactory));
         vm.deal(address(this), AMOUNT * 2);
         address first = freshFactory.createOrderAndFund{value: AMOUNT}(q, r, s, v);
         OrderQuote.Quote memory q2 = buyQuote(AMOUNT, 0, FEE_TO);
+        q2.cashier = freshFactory.cashier();
         q2.locker = address(this);
         q2.salt = keccak256("order-5");
         q2.edPointLocker = keccak256("other-point");
@@ -2158,6 +2174,75 @@ contract NinseiEscrowTest {
         require(escrow.revealedHalf() == HALF_CLAIMER, "the claim must reveal the half");
         require(vault.balanceOf(FEE_TO) == fee, "the canonical vault must be credited with the fee");
         require(FEE_TO.balance == pushBefore, "the fee must be credited, not pushed");
+    }
+
+    /// @dev #53 ITEM 1: A SECOND CANONICAL-CODE VAULT IS STILL THE WRONG VAULT. The attack was a contract with
+    /// the canonical runtime and crafted storage: its code hash matched, so `initialize` accepted it, and its
+    /// overflowing `depositFor` reverted every claim after the payout. Address equality with the factory's own
+    /// vault closes that branch; this test proves the quote's cashier is not free to be another vault.
+    function testAnotherCanonicalVaultIsRejected() public {
+        NinseiFeeVault otherVault = new NinseiFeeVault();
+        // THE ATTACK SHAPE: canonical runtime code, crafted storage. The old check compared only the code hash, so
+        // this vault passed and its overflowing `depositFor` reverted every claim after the payout.
+        vm.store(address(otherVault), keccak256(abi.encode(FEE_TO, uint256(0))), bytes32(type(uint256).max));
+        OrderQuote.Quote memory q = buyQuote(AMOUNT, FEE_BPS, FEE_TO);
+        q.cashier = address(otherVault);
+        uint256 need = AMOUNT + AMOUNT * FEE_BPS / 10000;
+        vm.deal(address(this), need);
+        bool fails = !tryCreate(q, commitOf(HALF_LOCKER), need);
+        require(fails, "a vault that is not the factory's cashier must be rejected");
+    }
+
+    /// @dev #53 ITEM 2: v = 0 IS NOT AN ALIAS. The raw `sigV` is part of the clone init code, so accepting 0/1
+    /// as well as 27/28 would let one signed quote create two escrows at two addresses.
+    function testRawSigVIsNotASecondEscrow() public {
+        OrderQuote.Quote memory q = buyQuote(AMOUNT, 0, FEE_TO);
+        (bytes32 r, bytes32 s, uint8 v) = signFor(q, address(factory));
+        require(v == 27 || v == 28, "vm.sign returns a canonical v");
+        require(
+            OrderQuote.recover(q, address(factory), block.chainid, r, s, v) == providerAddr(),
+            "the canonical v must recover"
+        );
+        require(
+            OrderQuote.recover(q, address(factory), block.chainid, r, s, v - 27) == address(0),
+            "a raw recovery id must not recover the same quote"
+        );
+    }
+
+    /// @dev #53 ITEM 3: A COMMITMENT WHOSE LOW 160 BITS ARE ZERO OPENS WITH THE HALF 0. `halfMatchesCommit`
+    /// compares exactly those bits with ecrecover(0, ...), which is the zero address for half 0.
+    function testZeroLowBitsCommitmentIsRejected() public {
+        OrderQuote.Quote memory q = buyQuote(AMOUNT, 0, FEE_TO);
+        q.commitHalfClaimer = bytes32(uint256(1) << 160); // low 160 bits are zero
+        vm.deal(address(this), AMOUNT);
+        bool fails = !tryCreate(q, commitOf(HALF_LOCKER), AMOUNT);
+        require(fails, "a commitment with zero low bits must be rejected for the claimer");
+
+        OrderQuote.Quote memory q2 = buyQuote(AMOUNT, 0, FEE_TO);
+        vm.deal(address(this), AMOUNT);
+        bool failsLocker = !tryCreate(q2, bytes32(uint256(1) << 160), AMOUNT);
+        require(failsLocker, "a commitment with zero low bits must be rejected for the locker");
+    }
+
+    /// @dev #53 ITEM 4: AN ORDER CANNOT BE BORN INSIDE ITS CLAIM WINDOW. Without this guard it would be
+    /// claimable at once without a ready mark.
+    function testOrderCannotBeBornAfterReadyBy() public {
+        OrderQuote.Quote memory q = buyQuote(AMOUNT, 0, FEE_TO);
+        q.readyBy = uint64(block.timestamp);
+        q.t1 = q.readyBy + 1;
+        vm.deal(address(this), AMOUNT);
+        bool fails = !tryCreate(q, commitOf(HALF_LOCKER), AMOUNT);
+        require(fails, "an order created after readyBy must be refused");
+    }
+
+    /// @dev #53 ITEM 5: a second `markReady` names the state instead of reusing `AlreadyClosed`.
+    function testSecondMarkReadyIsAlreadyReady() public {
+        NinseiEscrow escrow = fundedBuy(0, FEE_TO);
+        vm.prank(LOCKER);
+        escrow.markReady();
+        vm.prank(LOCKER);
+        vm.expectRevert(NinseiEscrow.AlreadyReady.selector);
+        escrow.markReady();
     }
 
     // =====================================================================================
