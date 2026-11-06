@@ -69,6 +69,11 @@ jobs:
       - name: Deployment manifest
         run: node tools/check-deploy-manifest.mjs --teeth
 
+      # The release shell is code too. `bash -n` catches a broken quote or an unterminated block before a release
+      # needs the real RPC and deployer.
+      - name: Deploy shell syntax
+        run: bash -n tools/record-deploy-manifest.sh
+
       # THE SHORT FUZZ LAYER RUNS ON EVERY CONTRACT CHANGE. The Foundry suite already executes the same
       # properties; this is the independent state-machine search that catches a harness blind spot. Sixty seconds
       # per engine keeps the job bounded; the manual deep-fuzz workflow remains the place for a long campaign.
