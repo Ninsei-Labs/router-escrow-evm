@@ -1,31 +1,56 @@
 # Deployment manifests
 
-One JSON file per chain, written by the `deploy` workflow when a `contracts-testnet-*` or `contracts-mainnet-*`
-release is published. The file is opened as a pull request; it is never pushed straight to `main`. Before the
-current file is overwritten, the workflow copies it to `deployments/archive/<chainId>-<previous-tag>.json`: old
-orders remain on the old factory, and a recovery page must still find that address.
+One JSON file per VM and network: `deployments/<vm>/<network>.json`, written by the `deploy` workflow when a
+`contracts-testnet-*` or `contracts-mainnet-*` release is published. The file is opened as a pull request; it is
+never pushed straight to `main`. Before the current file is overwritten, the workflow copies it to
+`deployments/archive/<chainId>-<previous-tag>.json`: old orders remain on the old factory, and a recovery page must
+still find that address.
 
 The file is the source of truth for the node and the clients. Do not copy addresses from a transaction log into a
 config: read this file.
 
 ```json
 {
-  "schema": 1,
+  "schema": 2,
+  "vm": "evm",
   "network": "arbitrum-sepolia",
-  "chainId": 421614,
-  "tag": "contracts-testnet-2026.10.21",
-  "commit": "4589247...",
-  "compiler": "0.8.37",
-  "deployedAt": "2026-10-21T...Z",
-  "factory": { "address": "0x...", "transaction": "0x..." },
-  "cashier": { "address": "0x...", "transaction": "0x..." },
-  "registry": { "address": "0x...", "transaction": "0x..." },
-  "implementation": { "address": "0x...", "codehash": "0x..." },
+  "caip2": "eip155:421614",
+  "chainRef": "421614",
+  "status": "live",
+  "release": {
+    "tag": "contracts-testnet-2026.11.04",
+    "commit": "930366a...",
+    "toolchain": "0.8.38",
+    "deployedAt": "2026-11-04T...Z"
+  },
+  "anchor": { "kind": "block", "value": "326005419" },
+  "artifacts": {
+    "factory": {
+      "role": "factory", "kind": "contract",
+      "address": "0x...", "addressFormat": "hex-20",
+      "codeHash": "0x...", "hashKind": "keccak256",
+      "tx": { "kind": "hash", "value": "0x..." }
+    },
+    "cashier":       { "role": "cashier", "kind": "contract", "address": "0x...", "addressFormat": "hex-20", "tx": { "kind": "hash", "value": "0x..." } },
+    "registry":      { "role": "registry", "kind": "contract", "address": "0x...", "addressFormat": "hex-20", "tx": { "kind": "hash", "value": "0x..." } },
+    "implementation":{ "role": "implementation", "kind": "contract", "address": "0x...", "addressFormat": "hex-20", "codeHash": "0x...", "hashKind": "keccak256", "tx": { "kind": "hash", "value": "0x..." } }
+  },
   "transactions": [
-    { "contract": "NinseiEscrowFactory", "address": "0x...", "transaction": "0x..." }
+    { "contract": "NinseiEscrowFactory", "address": "0x...", "tx": { "kind": "hash", "value": "0x..." } }
   ]
 }
 ```
 
-`registry` is `null` when the deployment did not include `NinseiMakerRegistry`. `implementation` is read from the
-factory after deployment, because it is created inside the factory constructor and is not a top-level CREATE.
+The envelope is VM-neutral: `vm`, `caip2`, `chainRef`, `anchor` and `artifacts`. This repository currently deploys
+EVM only, so `vm` is `evm`, `anchor.kind` is `block`, and the artifacts are contracts. A future Tron, Solana or
+Bitcoin manifest uses the same envelope with its own artifact kinds and anchor kind; the numeric chain id is derived
+from `caip2`, not used as the primary key.
+
+`registry` is required by schema 2: a live pin set without a registry cannot serve the node. `implementation` is read
+from the factory after deployment, because it is created inside the factory's constructor and is not a top-level
+CREATE. `factory.codeHash` is the policy hash the SDK exposes as `KNOWN_FACTORY_CODES`; `anchor.value` is the block
+that contains the factory creation transaction. `transactions` uses typed references (`hash`, `signature`, `txid`)
+so the same shape can carry a Solana signature or a Bitcoin txid later.
+
+Schema 1 files are archive-only. Do not add new schema 1 manifests; the SDK generator refuses them.
+

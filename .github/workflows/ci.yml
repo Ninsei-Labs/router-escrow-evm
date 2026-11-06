@@ -64,6 +64,11 @@ jobs:
       - name: Source fingerprint
         run: node tools/check-fingerprint.mjs --teeth
 
+      # THE MANIFEST IS A CLIENT INPUT. A missing block, a truncated code hash or an untyped transaction must
+      # redden before the release workflow can open a manifest pull request.
+      - name: Deployment manifest
+        run: node tools/check-deploy-manifest.mjs --teeth
+
       # THE SHORT FUZZ LAYER RUNS ON EVERY CONTRACT CHANGE. The Foundry suite already executes the same
       # properties; this is the independent state-machine search that catches a harness blind spot. Sixty seconds
       # per engine keeps the job bounded; the manual deep-fuzz workflow remains the place for a long campaign.

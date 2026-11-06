@@ -11,7 +11,7 @@ name: deploy
 # workflow runs first. The factory and the escrow have no owner, so a deployment cannot be undone: the environment
 # approval is the last place a human can stop it.
 #
-# After a release deployment the addresses are written to `deployments/<chainId>.json` and opened as a pull request,
+# After a release deployment the addresses are written to `deployments/evm/<network>.json` and opened as a pull request,
 # never pushed straight to `main`. The manifest is the single source of truth for the node and the clients.
 #
 # WHAT THE RUNNER NEEDS (repository or environment secrets, never committed):
@@ -350,30 +350,41 @@ jobs:
           if [ -z "$chain" ]; then echo "::error::the deploy step did not report a chain id"; exit 1; fi
           run="broadcast/Deploy.s.sol/$chain/run-latest.json"
           if [ ! -f "$run" ]; then echo "::error::no broadcast file at $run"; exit 1; fi
+          manifest="deployments/evm/$NETWORK.json"
           factory=$(node -e '
             const j = JSON.parse(require("node:fs").readFileSync(process.argv[1], "utf8"));
             const t = (j.transactions || []).find((x) => x.transactionType === "CREATE" && x.contractName === "NinseiEscrowFactory");
             if (!t) { console.error("no factory in the broadcast file"); process.exit(1); }
             process.stdout.write(t.contractAddress);
           ' "$run")
+          factory_tx=$(node -e '
+            const j = JSON.parse(require("node:fs").readFileSync(process.argv[1], "utf8"));
+            const t = (j.transactions || []).find((x) => x.transactionType === "CREATE" && x.contractName === "NinseiEscrowFactory");
+            if (!t) { console.error("no factory in the broadcast file"); process.exit(1); }
+            process.stdout.write(t.hash);
+          ' "$run")
+          block=$(cast receipt "$factory_tx" blockNumber --rpc-url "$rpc" | tr -d '[:space:]')
+          if [ -z "$block" ]; then echo "::error::the factory transaction has no block number"; exit 1; fi
+          factory_codehash=$(cast keccak "$(cast code "$factory" --rpc-url "$rpc")" | tr -d '[:space:]')
           implementation=$(cast call "$factory" "implementation()(address)" --rpc-url "$rpc" | tr -d '[:space:]')
           codehash=$(cast call "$factory" "implementationCodeHash()(bytes32)" --rpc-url "$rpc" | tr -d '[:space:]')
           cashier=$(cast call "$factory" "cashier()(address)" --rpc-url "$rpc" | tr -d '[:space:]')
           compiler=$(sed -n 's/^solc_version *= *"\([^"]*\)".*/\1/p' foundry.toml | head -1)
           # OLD ORDERS STAY ON THE OLD FACTORY. Keep the previous manifest under the tag that produced it before
           # the current one is overwritten: the file is the only place a recovery page can find that factory.
-          if [ -f "deployments/$chain.json" ]; then
+          if [ -f "$manifest" ]; then
             old_tag=$(node -e '
               const j = JSON.parse(require("node:fs").readFileSync(process.argv[1], "utf8"));
-              process.stdout.write(String(j.tag || "previous").replace(/[^A-Za-z0-9._-]/g, "_"));
-            ' "deployments/$chain.json")
+              process.stdout.write(String(j.release && j.release.tag || j.tag || "previous").replace(/[^A-Za-z0-9._-]/g, "_"));
+            ' "$manifest")
             mkdir -p deployments/archive
-            cp "deployments/$chain.json" "deployments/archive/$chain-$old_tag.json"
+            cp "$manifest" "deployments/archive/$chain-$old_tag.json"
           fi
           node tools/deploy-manifest.mjs \
             --run "$run" --network "$NETWORK" --tag "$TAG" --commit "$COMMIT" --compiler "$compiler" \
             --implementation "$implementation" --codehash "$codehash" --cashier "$cashier" \
-            --out "deployments/$chain.json"
+            --factory-codehash "$factory_codehash" --block "$block" \
+            --out "$manifest"
 
       # A PULL REQUEST, NOT A PUSH. The manifest changes what every client trusts; a human reviews it before `main`
       # moves. `DEPLOY_PR_TOKEN` matters here: PRs created with `github.token` do not trigger their own checks.
