@@ -280,16 +280,19 @@ tells a working guard from its absence. Earlier mutants (the removed `NotFunded`
 
 ## Releasing: a tag deploys, a PR records the addresses
 
-A GitHub Release is the trigger. The tag decides the network:
+A GitHub Release is the trigger. The tag names the network, and `tools/evm-networks.json` supplies its chain id,
+environment, RPC secret and verifier key:
 
-| Tag | Network | Environment |
-| --- | --- | --- |
-| `contracts-testnet-*` | Arbitrum Sepolia (421614) | `contracts-testnet` |
-| `contracts-mainnet-*` | Arbitrum One (42161) | `contracts-mainnet` |
+| Tag | Network |
+| --- | --- |
+| `contracts-testnet-<network>-*` | the matching entry in `tools/evm-networks.json` |
+| `contracts-mainnet-<network>-*` | the matching entry in `tools/evm-networks.json` |
+| legacy `contracts-testnet-*` | Arbitrum Sepolia (421614) |
+| legacy `contracts-mainnet-*` | Arbitrum One (42161) |
 
 Any other tag is ignored by the workflow. The tag must point at a commit that is already on `main`; the prepare
-job refuses anything else. The release does not skip the gate: `security` runs first, and the environment can
-require reviewers. The factory and the escrow have no owner, so the approval is the last human stop.
+job refuses anything else. A release deploys one network. The network's environment (`contracts-testnet` or
+`contracts-mainnet`) can require reviewers.
 
 After a broadcast the workflow writes `deployments/evm/<network>.json` and opens a pull request against `main` with it.
 The manifest carries the tag, commit, compiler, factory, cashier, registry, implementation, implementation code

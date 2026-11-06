@@ -15,12 +15,14 @@ name: deploy
 # never pushed straight to `main`. The manifest is the single source of truth for the node and the clients.
 #
 # WHAT THE RUNNER NEEDS (repository or environment secrets, never committed):
-#   ARBITRUM_SEPOLIA_RPC_URL, ARBITRUM_RPC_URL   - the chain endpoints
+#   every network in tools/evm-networks.json names its own RPC and verifier secrets;
 #   DEPLOYER_PRIVATE_KEY                        - a deployer key with gas only, never a user's key
-#   ARBISCAN_API_KEY                            - source verification after a broadcast
 #   DEPLOY_PR_TOKEN                             - optional; a token that can open pull requests. Without it the
 #                                                 fallback `github.token` still opens the PR, but GitHub does not run
 #                                                 workflows for events created with that token.
+#
+# A RELEASE TAG NAMES THE NETWORK: contracts-testnet-<network>-<version> or contracts-mainnet-<network>-<version>.
+# The old contracts-testnet-<version> and contracts-mainnet-<version> forms remain aliases for Arbitrum.
 #
 # A MAINNET RUN USES THE `contracts-mainnet` ENVIRONMENT: add required reviewers there before the first real run, so
 # a deployment waits for a person even after the release is published. The testnet environment is `contracts-testnet`.
@@ -70,6 +72,9 @@ jobs:
       run: ${{ steps.decide.outputs.run }}
       network: ${{ steps.decide.outputs.network }}
       environment: ${{ steps.decide.outputs.environment }}
+      chain_id: ${{ steps.decide.outputs.chain_id }}
+      rpc_secret: ${{ steps.decide.outputs.rpc_secret }}
+      verifier_key_secret: ${{ steps.decide.outputs.verifier_key_secret }}
       registry: ${{ steps.decide.outputs.registry }}
       broadcast: ${{ steps.decide.outputs.broadcast }}
     steps:
@@ -90,13 +95,7 @@ jobs:
           set -eu
           if [ "$EVENT" = "release" ]; then
             case "$TAG" in
-              contracts-testnet-*)
-                network=arbitrum-sepolia
-                environment=contracts-testnet
-                ;;
-              contracts-mainnet-*)
-                network=arbitrum
-                environment=contracts-mainnet
+              contracts-testnet-*|contracts-mainnet-*)
                 ;;
               *)
                 echo "release $TAG is not a contracts release: nothing to deploy"
@@ -104,6 +103,9 @@ jobs:
                 exit 0
                 ;;
             esac
+            # A release names its network: contracts-testnet-<network>-<version>. The old
+            # contracts-testnet-<version> form remains a legacy alias for Arbitrum Sepolia.
+            network=$(node tools/evm-network.mjs release "$TAG")
             git fetch --no-tags origin main
             if ! git merge-base --is-ancestor "$GITHUB_SHA" origin/main; then
               echo "::error::tag $TAG points at $GITHUB_SHA, which is not on main"
@@ -115,16 +117,18 @@ jobs:
             network="$INPUT_NETWORK"
             registry="$INPUT_REGISTRY"
             broadcast="$INPUT_BROADCAST"
-            if [ "$network" = "arbitrum" ]; then
-              environment=contracts-mainnet
-            else
-              environment=contracts-testnet
-            fi
           fi
+          environment=$(node tools/evm-network.mjs field "$network" environment)
+          chain_id=$(node tools/evm-network.mjs field "$network" chainId)
+          rpc_secret=$(node tools/evm-network.mjs field "$network" rpcSecret)
+          verifier_key_secret=$(node tools/evm-network.mjs field "$network" verifierKeySecret)
           {
             echo "run=true"
             echo "network=$network"
             echo "environment=$environment"
+            echo "chain_id=$chain_id"
+            echo "rpc_secret=$rpc_secret"
+            echo "verifier_key_secret=$verifier_key_secret"
             echo "registry=$registry"
             echo "broadcast=$broadcast"
           } >> "$GITHUB_OUTPUT"
@@ -252,23 +256,21 @@ jobs:
         id: deploy
         env:
           NETWORK: ${{ needs.prepare.outputs.network }}
+          EXPECTED_CHAIN_ID: ${{ needs.prepare.outputs.chain_id }}
           REGISTRY: ${{ needs.prepare.outputs.registry }}
           BROADCAST: ${{ needs.prepare.outputs.broadcast }}
-          SEPOLIA_RPC_URL: ${{ secrets.ARBITRUM_SEPOLIA_RPC_URL }}
-          MAINNET_RPC_URL: ${{ secrets.ARBITRUM_RPC_URL }}
+          RPC_URL: ${{ secrets[needs.prepare.outputs.rpc_secret] }}
+          VERIFIER_KEY: ${{ secrets[needs.prepare.outputs.verifier_key_secret] }}
           DEPLOYER_PRIVATE_KEY: ${{ secrets.DEPLOYER_PRIVATE_KEY }}
-          ARBISCAN_API_KEY: ${{ secrets.ARBISCAN_API_KEY }}
         run: |
           set -eu
-          if [ "$NETWORK" = "arbitrum" ]; then rpc="$MAINNET_RPC_URL"; else rpc="$SEPOLIA_RPC_URL"; fi
-          if [ -z "$rpc" ]; then echo "::error::no RPC URL for $NETWORK"; exit 1; fi
+          if [ -z "$RPC_URL" ]; then echo "::error::no RPC URL for $NETWORK"; exit 1; fi
           if [ -z "$DEPLOYER_PRIVATE_KEY" ]; then echo "::error::DEPLOYER_PRIVATE_KEY is not set"; exit 1; fi
           # THE RPC MUST BE THE CHAIN THE LABEL NAMES. Without this check a testnet release with a mainnet RPC
           # would deploy on mainnet before the manifest step notices. `cast chain-id` is the same tool that
           # broadcasts, so a wrong endpoint fails here, before any transaction.
-          expected=421614
-          if [ "$NETWORK" = "arbitrum" ]; then expected=42161; fi
-          actual=$(cast chain-id --rpc-url "$rpc")
+          expected="$EXPECTED_CHAIN_ID"
+          actual=$(cast chain-id --rpc-url "$RPC_URL")
           if [ "$actual" != "$expected" ]; then
             echo "::error::RPC for $NETWORK answers chain $actual, expected $expected"
             exit 1
@@ -276,11 +278,11 @@ jobs:
           # THE CHECKED ID IS THE ONE THE LATER STEPS USE. A second `cast chain-id` after a successful broadcast
           # could fail on a flaky RPC and leave the addresses unpublished; this value already passed.
           echo "chain_id=$actual" >> "$GITHUB_OUTPUT"
-          args=(--rpc-url "$rpc" --private-key "$DEPLOYER_PRIVATE_KEY")
+          args=(--rpc-url "$RPC_URL" --private-key "$DEPLOYER_PRIVATE_KEY")
           if [ "$BROADCAST" = "true" ]; then
-            if [ -z "$ARBISCAN_API_KEY" ]; then echo "::error::ARBISCAN_API_KEY is not set: a broadcast is verified"; exit 1; fi
+            if [ -z "$VERIFIER_KEY" ]; then echo "::error::verifier key is not set: a broadcast is verified"; exit 1; fi
             # BROADCAST FIRST, VERIFY LATER. Verification must not be able to stop the address manifest:
-            # a fresh Arbiscan deployment can stay pending for minutes after the contracts are on chain.
+            # a fresh explorer deployment can stay pending for minutes after the contracts are on chain.
             args+=(--broadcast)
           fi
           DEPLOY_REGISTRY="$REGISTRY" forge script script/Deploy.s.sol "${args[@]}"
@@ -340,8 +342,7 @@ jobs:
           NETWORK: ${{ needs.prepare.outputs.network }}
           TAG: ${{ github.event.release.tag_name }}
           COMMIT: ${{ github.sha }}
-          SEPOLIA_RPC_URL: ${{ secrets.ARBITRUM_SEPOLIA_RPC_URL }}
-          MAINNET_RPC_URL: ${{ secrets.ARBITRUM_RPC_URL }}
+          RPC_URL: ${{ secrets[needs.prepare.outputs.rpc_secret] }}
           CHAIN_ID: ${{ steps.deploy.outputs.chain_id }}
         run: bash tools/record-deploy-manifest.sh
 
@@ -380,14 +381,14 @@ jobs:
         env:
           NETWORK: ${{ needs.prepare.outputs.network }}
           CHAIN_ID: ${{ steps.deploy.outputs.chain_id }}
-          SEPOLIA_RPC_URL: ${{ secrets.ARBITRUM_SEPOLIA_RPC_URL }}
-          MAINNET_RPC_URL: ${{ secrets.ARBITRUM_RPC_URL }}
-          ARBISCAN_API_KEY: ${{ secrets.ARBISCAN_API_KEY }}
+          RPC_URL: ${{ secrets[needs.prepare.outputs.rpc_secret] }}
+          VERIFIER_KEY: ${{ secrets[needs.prepare.outputs.verifier_key_secret] }}
         run: |
           set -eu
           if [ -z "$CHAIN_ID" ]; then echo "::error::the deploy step did not report a chain id"; exit 1; fi
           chain="$CHAIN_ID"
-          if [ "$NETWORK" = "arbitrum" ]; then rpc="$MAINNET_RPC_URL"; else rpc="$SEPOLIA_RPC_URL"; fi
+          if [ -z "$RPC_URL" ]; then echo "::error::no RPC URL for $NETWORK"; exit 1; fi
+          if [ -z "$VERIFIER_KEY" ]; then echo "::error::no verifier key for $NETWORK"; exit 1; fi
           run="broadcast/Deploy.s.sol/$chain/run-latest.json"
           if [ ! -f "$run" ]; then echo "::error::no broadcast file at $run"; exit 1; fi
           factory=$(node -e '
@@ -396,8 +397,8 @@ jobs:
             if (!t) { console.error("no factory in the broadcast file"); process.exit(1); }
             process.stdout.write(t.contractAddress);
           ' "$run")
-          implementation=$(cast call "$factory" "implementation()(address)" --rpc-url "$rpc" | tr -d "[:space:]")
-          cashier=$(cast call "$factory" "cashier()(address)" --rpc-url "$rpc" | tr -d "[:space:]")
+          implementation=$(cast call "$factory" "implementation()(address)" --rpc-url "$RPC_URL" | tr -d "[:space:]")
+          cashier=$(cast call "$factory" "cashier()(address)" --rpc-url "$RPC_URL" | tr -d "[:space:]")
           pairs=$(node - "$run" <<'NODE'
           const { readFileSync } = require("node:fs");
           const run = JSON.parse(readFileSync(process.argv[2], "utf8"));
@@ -427,7 +428,7 @@ jobs:
             fi
             echo "Verifying $name at $address ($remaining seconds left in the wall)"
             if ! timeout --kill-after=30s "${remaining}s" forge verify-contract "$address" "$name.sol:$name" \
-              --chain "$chain" --etherscan-api-key "$ARBISCAN_API_KEY" --watch --retries 120 --delay 15; then
+              --chain "$chain" --etherscan-api-key "$VERIFIER_KEY" --watch --retries 120 --delay 15; then
               failed=1
             fi
           done <<< "$pairs"
