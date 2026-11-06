@@ -47,18 +47,19 @@ The roles are symmetric: in a buy the user deposits XMR and the maker takes it; 
 round. The contract does not know about this: there is a `locker` (deposited) and a `claimer` (took by half).
 The reverse direction is covered by a test with swapped roles; it needs no separate contract.
 
-**The contract has four events.** `HalfRevealed(bytes32 half, bool byClaimer)` (`:115`), `OrderTerms(...)`
-(`:117-123`), `Ready(address indexed by)` (`:125`) and `StrayRescued(address indexed token,
-address indexed to, uint256 amount)` (`:129`) - one event for both rescue paths: `token == address(0)`
-means native ETH, otherwise it is a token address. From `HalfRevealed` both a claim and a refund are visible
-(the `byClaimer` flag). Creation with money gives `Ready(address(0))` - "Ready with zero" means "the money is
-deposited", not "readiness". For an indexer this is a trap, and the state is read by a `status()` call anyway.
+**The contract has five events.** `HalfRevealed(bytes32 half, bool byClaimer)`, `OrderTerms(...)`,
+`Ready(address indexed by)`, `Declined(address indexed claimer)` and
+`StrayRescued(address indexed token, address indexed to, uint256 amount)` - one event for both rescue paths:
+`token == address(0)` means native ETH, otherwise it is a token address. From `HalfRevealed` both a claim and
+a refund are visible (the `byClaimer` flag); `Declined` is the claimer's third closing path and reveals no half.
+Creation with money gives `Ready(address(0))` - "Ready with zero" means "the money is deposited", not
+"readiness". For an indexer this is a trap, and the state is read by a `status()` call anyway.
 
 ## What is not here - and that is the point
 
 No owner, no admin functions, no upgrade, no proxy, no oracle, no pause, no way to take the money "by
-decision". The fee EXISTS, but it is not a function or a setting: it is two immutable fields set by the
-factory when the order is created (see the fee section below). The two rescue functions (`rescueStrayEth`, `rescueToken`) are **not an
+decision". The fee EXISTS, but it is not a function or a setting: its rate, value and recipient are signed
+order conditions, carried in the quote and checked at creation (see the fee section below). The two rescue functions (`rescueStrayEth`, `rescueToken`) are **not an
 exception to that rule**: they pay to exactly one address fixed in the constructor
 (`locker`), only after the order is closed, and only what ended up on the contract **besides** the usual
 paths. Neither of them can be aimed at a foreign address or at an open order - that is pinned
@@ -73,10 +74,10 @@ them itself: they can only be returned to the depositor with `rescueToken` after
 ## The fee: immutable, but a fee
 
 Since 2026-09-27 the escrow withholds the NinseiSwap fee. The shape was chosen so that **atomicity does not suffer
-and a failed deal costs nothing**: the escrow takes `amount + fee`, `claim()` gives `amount`
-to the claimer and `fee` to the fee recipient, `refund()` returns EVERYTHING to the depositor. The fee is taken from the side
-that deposits ETH - the user in a buy of XMR, the provider node in a sell of XMR; in both
-cases it is the same `locker`.
+and a failed deal costs nothing**. The fee always comes out of the side that deposits ETH, the `locker`:
+on a buy that is the user (deposit `amount + fee`, claimer receives `amount`); on a sell it is the provider
+(deposit `amount`, claimer receives `amount - fee`). The `claim()` call credits `fee` to the fee recipient in
+the cashier; `refund()` and `decline()` return the whole balance, fee included, to the `locker`.
 
 | What | Where | How it is set |
 |---|---|---|
@@ -99,17 +100,19 @@ is preserved: the fields are immutable and change only together with a new facto
 after signing. Hence the control too: `fee` and `feeRecipient` are read from the chain together with the rest of the
 order state (`rfq/chainOrder.mjs`).
 
-**`rescueStrayEth()` no longer sweeps away the fee.** Before this change it took ANY surplus balance and gave it
-to the depositor, that is, on a closed order it would have gifted them the withheld fee. Now the fee is subtracted from
-what counts as "surplus": the depositor receives only what arrived besides the usual paths. The rule
-"rescue functions pay only the `locker` and only after closing" is unchanged.
+**`rescueStrayEth()` does not touch the fee.** The fee is credited in `claim()`; after a claim or refund the
+escrow's ordinary balance is zero. This function returns any balance that arrived separately to the `locker`,
+without splitting it and without subtracting a fee. The rule "rescue functions pay only the `locker` and only
+after closing" is unchanged.
 
 ## There are two deadlines, and the windows do not overlap
 
 * `readyBy` - before it the `locker` marks `ready` ("I see the XMR"). This is a **flag, not a money path**: it pays
   nothing. A false mark harms whoever set it. An order cannot be born after its own `readyBy`.
 * `t1` - before it `claim` is allowed: before `readyBy` only with `ready`, from `readyBy` to `t1` even without it;
-  from `t1` `claim` is forbidden, while `refund` is open to whoever presents the `locker`'s half.
+  from `t1` `claim` is forbidden, while `refund` is open to whoever presents the `locker`'s half. The claimer's
+  `decline` is a third closing path: it returns the whole balance while no `ready` mark is set, and is still
+  allowed after `t1` because it only accelerates the locker's own refund.
 
 Birth requires `t1 > readyBy`, so the `claim` and `refund` windows do not overlap by a single second: the "who got
 there first" race of the previous scheme (`t0`/`t1`) is gone.
@@ -127,11 +130,12 @@ Money can end up on the escrow **beyond the usual paths**: a forced transfer byp
 The contract has no `receive()`/`fallback()`, so a regular ETH transfer cannot be sent there - but
 ways to bypass the usual path exist, and previously such money stayed on the contract "forever".
 
-**The guard is the same in both paths:** `if (!claimed && !refunded) revert NotClosed();` (`:278`,
-`:315`). While the order is open, money is moved by exactly two paths - `claim` and `refund` - and each of them
-publishes a half. What was deposited cannot be taken outside them: otherwise the depositor would get the ETH back and still
-present their half for the XMR, while `refund` also publishes the depositor's half - without that publication
-the Monero leg loses the guarantee that the depositor will get their XMR. The test `testRescueRefusedWhileOrderIsOpen`
+**The guard is the same in both rescue paths:** `if (!claimed && !refunded) revert NotClosed();`. While the
+order is open, money is moved by exactly three paths - `claim`, `refund` and `decline`. `claim` and `refund`
+publish a half; `decline` returns the whole balance without revealing one. What was deposited cannot be taken
+outside them: otherwise the depositor would get the ETH back and still present their half for the XMR, while
+`refund` also publishes the depositor's half - without that publication the Monero leg loses the guarantee that
+the depositor will get their XMR. The test `testRescueRefusedWhileOrderIsOpen`
 checks that "robbing the claimer" fails: while the order is open and `ready` is set, surplus ETH
 goes to the claimer together with the whole amount of their settlement.
 
@@ -319,18 +323,18 @@ but not the manifest PR. Set `broadcast: true` and type `deploy-<network>` to se
    settling at all. No decision has been made, there is no code - and it is an OPTION, not a requirement: without it the protection
    rests on the pre-sign checks.
 
-6. **DEPLOYED IN `contracts-testnet-2026.11.03-fix`.** `createOrderAndFundByDepositor` is gone. The signed
-   depositor fields `commitHalfLocker`, `edPointLocker` and `edViewPointLocker` are part of the order quote, and
-   `createOrderAndFund`/`predict` no longer take them as separate arguments. One signed quote names one escrow:
-   since #53 the escrow accepts only `v` 27/28, so the raw 0/1 form cannot create a second address from the same
-   signature. The escrow also has `decline`: the claimer may close an open order while no XMR has gone out, and
-   the whole balance returns to the `locker`. THE NODE KNOWS THIS FROM ITS OWN RECORD: it writes the txid of its
-   payout together with the signed transaction before relaying and afterwards looks up exactly that txid. No
-   record means no payout was made, and a recorded txid the wallet does not know means neither a decline nor a
-   payment until that same transaction is re-broadcast. A search of the wallet by the deal's Monero address is
-   NOT this rule: a reused address would let a payout for an older deal be mistaken for this one.
+6. **DEPLOYED IN `contracts-testnet-2026.11.04` (commit `930366a`).** `createOrderAndFundByDepositor` is gone.
+   The signed depositor fields `commitHalfLocker`, `edPointLocker` and `edViewPointLocker` are part of the order
+   quote, and `createOrderAndFund`/`predict` no longer take them as separate arguments. The factory deploys its one
+   fee vault in the constructor and the escrow requires the quote's `cashier` to equal `factory.cashier()`; another
+   vault is refused even when its runtime code is canonical. One signed quote names one escrow: the escrow accepts
+   only `v` 27/28, so the raw 0/1 form cannot create a second address from the same signature. Birth refuses a
+   commitment whose low 160 bits are zero and an order created after its `readyBy`; a second `markReady` names
+   `AlreadyReady`. The manifest is `deployments/421614.json`.
 
-7. **NEXT REDEPLOY (#53).** The factory now deploys its one fee vault in the constructor and the escrow requires
-   the quote's `cashier` to equal `factory.cashier()`; another vault is refused even when its runtime code is
-   canonical. Birth also refuses a commitment whose low 160 bits are zero, an order created after its `readyBy`,
-   and a second `markReady` now names `AlreadyReady`. The next deployment must be built from this commit.
+   The escrow also has `decline`: the claimer may close an open order while no XMR has gone out, and the whole
+   balance returns to the `locker`. THE NODE KNOWS THIS FROM ITS OWN RECORD: it writes the txid of its payout
+   together with the signed transaction before relaying and afterwards looks up exactly that txid. No record means
+   no payout was made, and a recorded txid the wallet does not know means neither a decline nor a payment until that
+   same transaction is re-broadcast. A search of the wallet by the deal's Monero address is NOT this rule: a reused
+   address would let a payout for an older deal be mistaken for this one.

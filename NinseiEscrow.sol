@@ -53,9 +53,10 @@ interface IFeeVault {
 /// half nobody can take the Monero, and taking the ETH without giving the Monero is impossible, because the
 /// half leaves exactly together with the ETH.
 ///
-/// THERE ARE TWO DEADLINES, AND AT EVERY MOMENT EXACTLY ONE ACTION IS VALID (the Athanor/COMIT rule, issue #88).
-/// The claimer's `decline` (below) is an action of its own, but it unwinds the order exactly as a refund does,
-/// so no moment ever has two different OUTCOMES.
+/// THERE ARE TWO DEADLINES (the Athanor/COMIT rule, issue #88). Between `readyBy` and `t1` an UNMARKED order
+/// can be both claimed and declined: these are different outcomes (claim pays the claimer, decline returns the
+/// whole balance to the locker), and the first transaction that lands settles the order. The other windows are
+/// disjoint, so outside that interval no two money-moving calls can both succeed.
 /// - `readyBy`: before it the `locker` either marks `ready` ("I see the XMR") OR refunds their ETH while there
 ///   is no mark. `claim` here is allowed ONLY with `ready` set.
 /// - from `readyBy` to `t1`: `claim` is open EVEN WITHOUT `ready` - the second side takes the ETH with their
@@ -127,7 +128,8 @@ contract NinseiEscrow {
     error TooEarly();
     /// @notice The order is already closed: claimed or refunded.
     error AlreadyClosed();
-    /// @notice The order is still OPEN: there is nothing to rescue while it is open - only `claim` and `refund` move money.
+    /// @notice The order is still OPEN: there is nothing to rescue while it is open - only `claim`, `refund` and
+    /// `decline` move money.
     error NotClosed();
     /// @notice The deposited amount is not exactly the required one (the order amount, plus the fee for a buy).
     error WrongAmount(uint256 expected, uint256 got);
