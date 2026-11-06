@@ -3,11 +3,13 @@ pragma solidity 0.8.38;
 
 /// @title NinseiMakerRegistry - an open maker registry answering ONE question: whose quote key is this
 ///
-/// WHAT IT IS. The registry answers exactly one question: "whose key signed the quote" - and the answer is
-/// verifiable ON CHAIN. A provider's identity is their EVM address, and the ownership of a quote key is proven
-/// by an EIP-712 signature from the provider's wallet. The protocol does not call the registry: registry
-/// addresses are named in the order conditions, so there can be any number of registries and anyone can deploy
-/// their own. Design analysis - .hermes/docs/60-maker-registry-and-quotes.md (decisions #76 and #77).
+/// WHAT IT IS. The registry answers exactly one question: "whose quote key is this" - and the answer is verifiable
+/// ON CHAIN. A provider's identity is their EVM address. A delegated quote key belongs to that provider through an
+/// EIP-712 delegation signed by the provider's wallet; after that, quotes are signed by the delegated key and the
+/// provider sends the transaction. A solo maker uses `quoteKey == provider` and signs quotes with the wallet itself.
+/// The protocol does not call the registry: registry addresses are named in the order conditions, so there can be
+/// any number of registries and anyone can deploy their own. Design analysis -
+/// .hermes/docs/60-maker-registry-and-quotes.md (decisions #76 and #77).
 ///
 /// WHAT IS NOT HERE AND WILL NOT BE. No owner, no admin functions, no proxy, no upgrade, no pause, no stake,
 /// no reputation and no global rate. A provider registers themselves and pays their own gas. Selecting makers
@@ -38,8 +40,8 @@ contract NinseiMakerRegistry {
     error KeyTaken();
     /// @notice The cap on keys per provider is `MAX_QUOTE_KEYS`. It is also the gas bound for walking the set.
     error TooManyKeys();
-    /// @notice The signature does not match the provider's wallet: wrong signer, wrong nonce, or a signature made
-    /// for another `chainId` or another registry address.
+    /// @notice The delegation proof is not signed by the delegated key, uses a stale nonce, or was made for another
+    /// `chainId` or another registry address. The provider is the caller, not the proof signer.
     error BadProof();
     /// @notice Only the provider themselves can remove a key (`providerOf[key] == msg.sender`).
     error NotProvider();

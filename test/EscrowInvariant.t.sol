@@ -48,4 +48,8 @@ contract EscrowInvariantTest {
     function invariant_locker_made_whole() public view {
         require(harness.echidna_locker_made_whole(), "refund did not return the deposit");
     }
+
+    function invariant_bad_terms_is_exact() public view {
+        require(harness.echidna_bad_terms_is_exact(), "BadTerms action stopped at an earlier refusal");
+    }
 }
