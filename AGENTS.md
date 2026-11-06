@@ -18,3 +18,19 @@ is kept by whoever writes and reviews a change.
 - No tool attribution lines (`Co-authored-by:`, "Generated with") in commits or pull requests.
 - No secrets and no real wallet or account addresses, keys or tokens. Tests use made-up values.
 - Code, commits and pull requests describe the change, not the conversation behind it.
+
+## Source fingerprint
+
+- **Always refresh `sources` in the same change.** Any edit to a `.sol` file, or to a support file
+  (`README.md`, `foundry.toml`, `.gitignore`), must update the matching entries in
+  `fingerprint/sources.txt` or `fingerprint/support.txt` **and** the two digests in
+  `tools/check-fingerprint.mjs` in the same commit. A green `forge test` without a refreshed
+  fingerprint is not a complete change.
+- A new, renamed or deleted `.sol` must be added to or removed from `sources.txt`; never leave the
+  listing to the next pull request.
+- Do not edit a digest by hand and leave blob ids stale. Run
+  `node tools/check-fingerprint.mjs --teeth`: it prints the exact recorded and on-disk blob ids and
+  proves the guard reddens on a flipped byte, a missing file and an unlisted source.
+- `fingerprint/README.md` records the current digest prefixes and entry counts; update it with the
+  listings so the document cannot describe an older tree.
+

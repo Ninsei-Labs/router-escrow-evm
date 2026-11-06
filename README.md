@@ -271,9 +271,10 @@ tells a working guard from its absence. Earlier mutants (the removed `NotFunded`
    ```
 
 1. A GitHub Release is the deploy trigger (see below). The release workflow runs the security gate first, deploys
-   from the tagged commit, writes `deployments/<chainId>.json` and opens a pull request with the manifest.
-2. The manifest carries the tag, commit, compiler, factory, cashier, registry, implementation and implementation
-   code hash. The workflow reads `factory.cashier()` because the vault is created inside the factory's constructor.
+   from the tagged commit, writes `deployments/evm/<network>.json` and opens a pull request with the manifest.
+2. The manifest carries the tag, commit, compiler, factory, cashier, registry, implementation, implementation
+   code hash, factory code hash and the factory block. The workflow reads `factory.cashier()` because the vault is
+   created inside the factory's constructor.
 3. A deployment is declared successful only after the address manifest is merged and the factory's `cashier()`,
    `implementation()` and `implementationCodeHash()` match the manifest. A client checks the same three values.
 
@@ -290,11 +291,12 @@ Any other tag is ignored by the workflow. The tag must point at a commit that is
 job refuses anything else. The release does not skip the gate: `security` runs first, and the environment can
 require reviewers. The factory and the escrow have no owner, so the approval is the last human stop.
 
-After a broadcast the workflow writes `deployments/<chainId>.json` and opens a pull request against `main` with it.
+After a broadcast the workflow writes `deployments/evm/<network>.json` and opens a pull request against `main` with it.
 The manifest carries the tag, commit, compiler, factory, cashier, registry, implementation, implementation code
-hash and transaction hashes. It is the source of truth for the node and the clients; addresses are not copied by
-hand. The PR is opened with `DEPLOY_PR_TOKEN` when that secret exists, because a PR created with `github.token`
-does not trigger its own checks. Add the secret with `contents: write` and `pull-requests: write`.
+hash, factory code hash, factory block and typed transaction references. It is the source of truth for the node and
+the clients; addresses are not copied by hand. The PR is opened with `DEPLOY_PR_TOKEN` when that secret exists,
+because a PR created with `github.token` does not trigger its own checks. Add the secret with `contents: write` and
+`pull-requests: write`.
 
 A manual `workflow_dispatch` still works for a dry run and for a hand-driven deployment; it produces the artifact
 but not the manifest PR. Set `broadcast: true` and type `deploy-<network>` to send transactions.
@@ -330,7 +332,7 @@ but not the manifest PR. Set `broadcast: true` and type `deploy-<network>` to se
    vault is refused even when its runtime code is canonical. One signed quote names one escrow: the escrow accepts
    only `v` 27/28, so the raw 0/1 form cannot create a second address from the same signature. Birth refuses a
    commitment whose low 160 bits are zero and an order created after its `readyBy`; a second `markReady` names
-   `AlreadyReady`. The manifest is `deployments/421614.json`.
+   `AlreadyReady`. The manifest is `deployments/evm/arbitrum-sepolia.json`.
 
    The escrow also has `decline`: the claimer may close an open order while no XMR has gone out, and the whole
    balance returns to the `locker`. THE NODE KNOWS THIS FROM ITS OWN RECORD: it writes the txid of its payout
