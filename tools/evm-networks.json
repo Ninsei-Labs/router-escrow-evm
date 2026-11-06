@@ -1,0 +1,18 @@
+{
+  "arbitrum-sepolia": {
+    "chainId": 421614,
+    "environment": "contracts-testnet",
+    "rpcSecret": "ARBITRUM_SEPOLIA_RPC_URL",
+    "verifierKeySecret": "ARBISCAN_API_KEY",
+    "releasePrefix": "contracts-testnet",
+    "legacy": true
+  },
+  "arbitrum": {
+    "chainId": 42161,
+    "environment": "contracts-mainnet",
+    "rpcSecret": "ARBITRUM_RPC_URL",
+    "verifierKeySecret": "ARBISCAN_API_KEY",
+    "releasePrefix": "contracts-mainnet",
+    "legacy": true
+  }
+}

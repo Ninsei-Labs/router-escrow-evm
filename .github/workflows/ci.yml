@@ -8,6 +8,7 @@ on:
   push:
     branches: [main]
   pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
   workflow_dispatch:
 
 permissions:
@@ -16,6 +17,7 @@ permissions:
 jobs:
   contracts:
     name: Contracts
+    if: github.event_name != 'pull_request' || github.event.pull_request.draft == false
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -68,6 +70,9 @@ jobs:
       # redden before the release workflow can open a manifest pull request.
       - name: Deployment manifest
         run: node tools/check-deploy-manifest.mjs --teeth
+
+      - name: EVM network registry
+        run: node tools/evm-network.mjs check
 
       # The release shell is code too. `bash -n` catches a broken quote or an unterminated block before a release
       # needs the real RPC and deployer.

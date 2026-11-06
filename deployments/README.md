@@ -1,10 +1,11 @@
 # Deployment manifests
 
 One JSON file per VM and network: `deployments/<vm>/<network>.json`, written by the `deploy` workflow when a
-`contracts-testnet-*` or `contracts-mainnet-*` release is published. The file is opened as a pull request; it is
-never pushed straight to `main`. Before the current file is overwritten, the workflow copies it to
-`deployments/archive/<chainId>-<previous-tag>.json`: old orders remain on the old factory, and a recovery page must
-still find that address.
+`contracts-testnet-<network>-*` or `contracts-mainnet-<network>-*` release is published. The legacy
+`contracts-testnet-*` / `contracts-mainnet-*` tags resolve to the Arbitrum entries. One release deploys one network.
+The file is opened as a pull request; it is never pushed straight to `main`. Before the current file is overwritten,
+the workflow copies it to `deployments/archive/<chainId>-<previous-tag>.json`: old orders remain on the old factory,
+and a recovery page must still find that address.
 
 The file is the source of truth for the node and the clients. Do not copy addresses from a transaction log into a
 config: read this file.

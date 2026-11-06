@@ -12,15 +12,8 @@ cd "$ROOT"
 : "${NETWORK:?NETWORK is required}"
 : "${TAG:?TAG is required}"
 : "${COMMIT:?COMMIT is required}"
+: "${RPC_URL:?RPC_URL is required}"
 : "${CHAIN_ID:?CHAIN_ID is required}"
-
-if [ "$NETWORK" = "arbitrum" ]; then
-  : "${MAINNET_RPC_URL:?MAINNET_RPC_URL is required for arbitrum}"
-  rpc="$MAINNET_RPC_URL"
-else
-  : "${SEPOLIA_RPC_URL:?SEPOLIA_RPC_URL is required for $NETWORK}"
-  rpc="$SEPOLIA_RPC_URL"
-fi
 
 chain="$CHAIN_ID"
 if [ -z "$chain" ]; then
@@ -54,16 +47,16 @@ if [ -z "$factory" ] || [ -z "$factory_tx" ]; then
   exit 1
 fi
 
-block="$(cast receipt "$factory_tx" blockNumber --rpc-url "$rpc" | tr -d '[:space:]')"
+block="$(cast receipt "$factory_tx" blockNumber --rpc-url "$RPC_URL" | tr -d '[:space:]')"
 if [ -z "$block" ]; then
   echo "::error::the factory transaction has no block number"
   exit 1
 fi
 
-factory_codehash="$(cast keccak "$(cast code "$factory" --rpc-url "$rpc")" | tr -d '[:space:]')"
-implementation="$(cast call "$factory" "implementation()(address)" --rpc-url "$rpc" | tr -d '[:space:]')"
-codehash="$(cast call "$factory" "implementationCodeHash()(bytes32)" --rpc-url "$rpc" | tr -d '[:space:]')"
-cashier="$(cast call "$factory" "cashier()(address)" --rpc-url "$rpc" | tr -d '[:space:]')"
+factory_codehash="$(cast keccak "$(cast code "$factory" --rpc-url "$RPC_URL")" | tr -d '[:space:]')"
+implementation="$(cast call "$factory" "implementation()(address)" --rpc-url "$RPC_URL" | tr -d '[:space:]')"
+codehash="$(cast call "$factory" "implementationCodeHash()(bytes32)" --rpc-url "$RPC_URL" | tr -d '[:space:]')"
+cashier="$(cast call "$factory" "cashier()(address)" --rpc-url "$RPC_URL" | tr -d '[:space:]')"
 compiler="$(sed -n 's/^solc_version *= *"\([^"]*\)".*/\1/p' foundry.toml | head -1)"
 
 # OLD ORDERS STAY ON THE OLD FACTORY. Keep the previous manifest under the tag that produced it before the current

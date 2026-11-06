@@ -5,7 +5,7 @@
 | file | what it lists | canonical digest |
 |---|---|---|
 | `sources.txt` | every `.sol` file | `41f758ac59f50df2...` (13 entries) |
-| `support.txt` | `foundry.toml`, `README.md`, `.gitignore` | `19b30759bac4f0e3...` (3 entries) |
+| `support.txt` | `foundry.toml`, `README.md`, `.gitignore` | `e4df5d9c9c2cef98...` (3 entries) |
 
 One entry per line: `<path> <git blob id>`, sorted by path. The canonical digest is the sha256 of
 those lines joined with `\n` and no trailing newline, so `sources.txt`'s own bytes are exactly what
