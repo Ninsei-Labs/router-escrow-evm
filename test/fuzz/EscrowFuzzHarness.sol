@@ -94,6 +94,8 @@ contract EscrowFuzzHarness {
     bytes32 public quoteSigS;
     uint8 public quoteSigV;
     bool public rejectRefund;
+    bool public badTermsRan;
+    bool public badTermsExpected;
 
     bytes32 public halfClaimer = keccak256("nin sei fuzz claimer half");
     bytes32 public halfLocker = keccak256("nin sei fuzz locker half");
@@ -261,14 +263,31 @@ contract EscrowFuzzHarness {
         rejectRefund = false;
     }
 
-    /// @dev A signed clone with an empty claimer commitment must stop at BadTerms in initialize().
+    /// @dev The cashier source the escrow asks. Without it `initialize` stops at BadCashier before reaching the
+    /// terms the BadTerms action is meant to exercise.
+    function cashier() external view returns (address) {
+        return address(vault);
+    }
+
+    /// @dev A signed clone with an empty claimer commitment must stop at BadTerms in initialize(). The action
+    /// refreshes the deadlines so a fuzz run that warped far ahead still reaches the term guard, and records whether
+    /// the refusal was the named one instead of swallowing every reason.
     function badTermsAction() external {
         OrderQuote.Quote memory bad = orderQuote;
         bad.commitHalfClaimer = bytes32(0);
+        bad.readyBy = uint64(block.timestamp + 1 days);
+        bad.t1 = uint64(block.timestamp + 2 days);
+        bad.validUntil = uint64(block.timestamp + 1 hours);
         (uint8 v, bytes32 r, bytes32 s) = VM.sign(PROVIDER_KEY, OrderQuote.digest(bad, address(this), block.chainid));
         address target = address(0xBADC0DE);
         VM.etch(target, _cloneRuntime(bad, r, s, v));
-        try NinseiEscrow(payable(target)).initialize() {} catch {}
+        try NinseiEscrow(payable(target)).initialize() {
+            badTermsRan = true;
+            badTermsExpected = false;
+        } catch (bytes memory reason) {
+            badTermsRan = true;
+            badTermsExpected = reason.length >= 4 && bytes4(reason) == NinseiEscrow.BadTerms.selector;
+        }
     }
 
     // ---------------------------------------------------------------- the properties
@@ -277,6 +296,11 @@ contract EscrowFuzzHarness {
     /// @notice A closed order cannot be both claimed and refunded.
     function echidna_outcomes_are_exclusive() public view returns (bool) {
         return !(escrow.claimed() && escrow.refunded());
+    }
+
+    /// @notice The BadTerms fuzz action actually reached BadTerms, not an earlier refusal such as BadCashier.
+    function echidna_bad_terms_is_exact() public view returns (bool) {
+        return !badTermsRan || badTermsExpected;
     }
 
     /// @notice A closed order keeps no ETH: the payout, the tip and the fee leave in the same transaction.
@@ -359,6 +383,10 @@ contract EscrowFuzzHarness {
 
     function property_outcomes_are_exclusive() external view returns (bool) {
         return echidna_outcomes_are_exclusive();
+    }
+
+    function property_bad_terms_is_exact() external view returns (bool) {
+        return echidna_bad_terms_is_exact();
     }
 
     function property_closed_order_is_empty() external view returns (bool) {
