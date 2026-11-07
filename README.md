@@ -55,6 +55,21 @@ a refund are visible (the `byClaimer` flag); `Declined` is the claimer's third c
 Creation with money gives `Ready(address(0))` - "Ready with zero" means "the money is deposited", not
 "readiness". For an indexer this is a trap, and the state is read by a `status()` call anyway.
 
+### Recovery event interface
+
+A recovery client may scan `HalfRevealed(bytes32,bool)`, `Ready(address)` and `Declined(address)` by topic over a
+block range, without an address filter, and take the escrow from `log.address`. That is how the recovery page avoids
+telling a public RPC which escrows belong to a visitor. The signatures, the indexed fields and the emitter are therefore
+part of the compatibility surface:
+
+- `HalfRevealed` has no indexed fields; its data is the half and the `byClaimer` flag;
+- `Ready` and `Declined` index their single address in topic 1;
+- a `Ready(address(0))` emitted while funding is a deposit marker, not a readiness mark;
+- the event is emitted by the escrow clone, so `log.address` is the escrow address.
+
+`testRecoveryEventInterfaceIsStable` pins these properties. A change to an event signature or its indexing is a
+versioned contract change and must be coordinated with the SDK and the recovery page in the same release.
+
 ## What is not here - and that is the point
 
 No owner, no admin functions, no upgrade, no proxy, no oracle, no pause, no way to take the money "by

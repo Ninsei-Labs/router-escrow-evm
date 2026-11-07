@@ -2063,6 +2063,78 @@ contract NinseiEscrowTest {
         require(found, "OrderCreated was not emitted");
     }
 
+    /// @dev THE RECOVERY EVENT INTERFACE IS A CONTRACT, NOT AN IMPLEMENTATION DETAIL. A recovery page scans
+    /// `HalfRevealed(bytes32,bool)`, `Ready(address)` and `Declined(address)` by topic over a block range and takes
+    /// the escrow from `log.address`; it never sends an escrow address list to the RPC. This test pins the three
+    /// signatures, the indexed fields and the emitter. A change here must be a deliberate, versioned contract change
+    /// with the SDK/page updated in the same release.
+    function testRecoveryEventInterfaceIsStable() public {
+        bytes32 halfTopic = keccak256("HalfRevealed(bytes32,bool)");
+        bytes32 readyTopic = keccak256("Ready(address)");
+        bytes32 declinedTopic = keccak256("Declined(address)");
+
+        // HalfRevealed: no indexed fields; data is the half and the byClaimer flag.
+        // Every order is created before any warp: the factory refuses a quote whose readyBy is already past.
+        NinseiEscrow claimed = fundedOrder();
+        NinseiEscrow marked = fundedOrder();
+        NinseiEscrow declined = fundedSell(0, FEE_TO);
+
+        vm.prank(LOCKER);
+        claimed.markReady();
+
+        // Ready: one indexed address; the funding path also emits Ready(address(0)) as a deposit marker and is not
+        // the mark this test is about.
+        vm.prank(LOCKER);
+        vm.recordLogs();
+        marked.markReady();
+        Vm.Log[] memory readyLogs = vm.getRecordedLogs();
+        bool sawReady = false;
+        for (uint256 i = 0; i < readyLogs.length; i++) {
+            Vm.Log memory entry = readyLogs[i];
+            if (entry.emitter != address(marked) || entry.topics.length != 2 || entry.topics[0] != readyTopic) {
+                continue;
+            }
+            if (entry.topics[1] != bytes32(uint256(uint160(address(LOCKER))))) continue;
+            sawReady = true;
+            require(entry.data.length == 0, "Ready: data");
+        }
+        require(sawReady, "Ready was not emitted by the escrow");
+
+        // Declined: one indexed claimer; no half and no extra data.
+        vm.prank(USER);
+        vm.recordLogs();
+        declined.decline();
+        Vm.Log[] memory declinedLogs = vm.getRecordedLogs();
+        bool sawDeclined = false;
+        for (uint256 i = 0; i < declinedLogs.length; i++) {
+            Vm.Log memory entry = declinedLogs[i];
+            if (entry.emitter != address(declined) || entry.topics.length != 2 || entry.topics[0] != declinedTopic) {
+                continue;
+            }
+            if (entry.topics[1] != bytes32(uint256(uint160(address(USER))))) continue;
+            sawDeclined = true;
+            require(entry.data.length == 0, "Declined: data");
+        }
+        require(sawDeclined, "Declined was not emitted by the escrow");
+
+        vm.warp(MID);
+        vm.recordLogs();
+        claimed.claim(HALF_CLAIMER);
+        Vm.Log[] memory claimLogs = vm.getRecordedLogs();
+        bool sawHalf = false;
+        for (uint256 i = 0; i < claimLogs.length; i++) {
+            Vm.Log memory entry = claimLogs[i];
+            if (entry.emitter != address(claimed) || entry.topics.length != 1 || entry.topics[0] != halfTopic) {
+                continue;
+            }
+            sawHalf = true;
+            (bytes32 half, bool byClaimer) = abi.decode(entry.data, (bytes32, bool));
+            require(half == HALF_CLAIMER, "HalfRevealed: half");
+            require(byClaimer, "HalfRevealed: byClaimer");
+        }
+        require(sawHalf, "HalfRevealed was not emitted by the escrow");
+    }
+
     function testFactoryPredictsAndFundsInOneTx() public {
         NinseiEscrowFactory freshFactory = new NinseiEscrowFactory();
         OrderQuote.Quote memory q = buyQuote(AMOUNT, 0, FEE_TO);
