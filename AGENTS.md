@@ -34,3 +34,9 @@ is kept by whoever writes and reviews a change.
 - `fingerprint/README.md` records the current digest prefixes and entry counts; update it with the
   listings so the document cannot describe an older tree.
 
+## Release audit
+
+Before a mainnet release, and after any change to a money path, run the manual process in
+[`SECURITY-AUDIT.md`](SECURITY-AUDIT.md). The CI gates remain the blocking layer; the audit is the
+independent human pass, and its report and PoCs stay outside the repository.
+
