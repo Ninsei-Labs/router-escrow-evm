@@ -53,7 +53,18 @@ if [ -z "$block" ]; then
   exit 1
 fi
 
-factory_codehash="$(cast keccak "$(cast code "$factory" --rpc-url "$RPC_URL")" | tr -d '[:space:]')"
+# A FAILED `cast code` MUST NOT BECOME A HASH. It runs inside a command substitution, so errexit does not see its
+# status; an empty answer would otherwise be hashed and written as the factory code hash.
+factory_code="$(cast code "$factory" --rpc-url "$RPC_URL" | tr -d '[:space:]')"
+if [ -z "$factory_code" ] || [ "$factory_code" = "0x" ]; then
+  echo "::error::cast code returned no factory bytecode for $factory"
+  exit 1
+fi
+factory_codehash="$(cast keccak "$factory_code" | tr -d '[:space:]')"
+if [ -z "$factory_codehash" ] || ! printf '%s' "$factory_codehash" | grep -Eq '^0x[0-9a-fA-F]{64}$'; then
+  echo "::error::the factory code hash is not a 32-byte hex value"
+  exit 1
+fi
 implementation="$(cast call "$factory" "implementation()(address)" --rpc-url "$RPC_URL" | tr -d '[:space:]')"
 codehash="$(cast call "$factory" "implementationCodeHash()(bytes32)" --rpc-url "$RPC_URL" | tr -d '[:space:]')"
 cashier="$(cast call "$factory" "cashier()(address)" --rpc-url "$RPC_URL" | tr -d '[:space:]')"

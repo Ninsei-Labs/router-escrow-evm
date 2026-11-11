@@ -10,6 +10,9 @@ and a recovery page must still find that address.
 The file is the source of truth for the node and the clients. Do not copy addresses from a transaction log into a
 config: read this file.
 
+The release workflow also copies this manifest to `Ninsei-Labs/sdk` and opens a draft pin pull request there. The SDK
+runs its own generator, so the generated pin module is never edited in this repository.
+
 ```json
 {
   "schema": 2,

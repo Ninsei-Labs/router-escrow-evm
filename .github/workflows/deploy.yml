@@ -250,6 +250,34 @@ jobs:
           fi
           echo "DEPLOY_PR_TOKEN can write contents and open pull requests"
 
+      # THE SDK PIN PR IS OPENED IN A SECOND REPOSITORY. A token that cannot read it would fail only after the
+      # contracts are already on chain; this check runs before the broadcast. The same token is used for both PRs.
+      - name: Check the SDK pin token before spending gas
+        if: github.event_name == 'release' && needs.prepare.outputs.broadcast == 'true'
+        env:
+          TOKEN: ${{ secrets.DEPLOY_PR_TOKEN }}
+        run: |
+          set -eu
+          if [ -z "$TOKEN" ]; then
+            echo "::error::DEPLOY_PR_TOKEN must be set to open the SDK pin PR"
+            exit 1
+          fi
+          code=$(curl -sS -o "$RUNNER_TEMP/sdk-repository.json" -w '%{http_code}' \
+            -H "Authorization: Bearer $TOKEN" -H "Accept: application/vnd.github+json" \
+            "https://api.github.com/repos/Ninsei-Labs/sdk")
+          if [ "$code" != "200" ]; then
+            echo "::error::DEPLOY_PR_TOKEN cannot read Ninsei-Labs/sdk (HTTP $code)"
+            exit 1
+          fi
+          node -e '
+            const repo = require(process.argv[1]);
+            if (!repo.permissions || !repo.permissions.push) {
+              console.error("DEPLOY_PR_TOKEN has no write access to Ninsei-Labs/sdk");
+              process.exit(1);
+            }
+            console.log("DEPLOY_PR_TOKEN can read and write Ninsei-Labs/sdk");
+          ' "$RUNNER_TEMP/sdk-repository.json"
+
       # THE KEY IS PASSED THROUGH THE ENVIRONMENT, NOT THE COMMAND LINE, and the shell never echoes it: a key in
       # `ps` or in a trace is a leaked key. `--private-key` reads the variable at run time.
       - name: Deploy
@@ -360,6 +388,17 @@ jobs:
           title: "ci(deploy): record ${{ needs.prepare.outputs.network }} addresses from ${{ github.event.release.tag_name }}"
           body-path: deployment-addresses.md
           delete-branch: false
+
+      # THE SDK PIN PR IS A SECOND REPOSITORY, so the same token must be allowed to read and write it. The script
+      # copies the reviewed manifest, runs the SDK's own generator, commits both files and opens a draft PR. A
+      # missing or under-scoped token is caught by the preflight above, before any gas is spent.
+      - name: Open the SDK pin pull request
+        if: github.event_name == 'release' && needs.prepare.outputs.broadcast == 'true'
+        env:
+          SDK_TOKEN: ${{ secrets.DEPLOY_PR_TOKEN }}
+          NETWORK: ${{ needs.prepare.outputs.network }}
+          TAG: ${{ github.event.release.tag_name }}
+        run: bash tools/sync-sdk-pins.sh
 
       - name: Keep the addresses
         if: always()
