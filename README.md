@@ -245,7 +245,8 @@ the ban on a second deposit, `markReady` only by the depositor and only in their
 `refund` before `t1` (by nobody, including the depositor) and after `t1` (by anyone, but the money goes to the `locker`,
 not the caller), **the claimer's `decline` (the whole balance, the fee included, back to the `locker`, no half
 revealed, forbidden once `ready` is set - the node's own rule is its recorded payout txid, never a search of the
-wallet)**, the impossibility of a second withdrawal, reentry (`ReentrantClaimer`), a recipient that
+wallet)**, the impossibility of a second withdrawal, reentry (`ReentrantClaimer`, and a fee recipient that
+re-enters `withdraw` and must take only its own credit), a recipient that
 refuses to accept ETH, **a deposit into an already closed order is rejected**, address prediction by the
 factory, the stability of `termsHash`, and nine rescue checks: a refusal on an open order (ETH and
 tokens), ETH and tokens going to the `locker` after `claim` and after `refund`, "nothing to rescue", an address without code

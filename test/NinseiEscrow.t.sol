@@ -6,6 +6,7 @@ import {NinseiEscrowFactory} from "../NinseiEscrowFactory.sol";
 import {NinseiFeeVault} from "../NinseiFeeVault.sol";
 import {NinseiMakerRegistry} from "../NinseiMakerRegistry.sol";
 import {OrderQuote} from "../OrderQuote.sol";
+import {ReentrantFeeRecipient} from "./helpers/ReentrantFeeRecipient.sol";
 
 /// @dev A minimal Foundry cheat-code interface. Declared here rather than taken from forge-std, deliberately:
 /// the "zero dependencies" rule applies to the tests too - an extra submodule in the repository is not needed.
@@ -1931,6 +1932,29 @@ contract NinseiEscrowTest {
         first.claim(HALF_CLAIMER);
         second.claim(HALF_CLAIMER);
         require(vault.balanceOf(FEE_TO) == 2 * fee, "the vault must accumulate per recipient");
+    }
+
+    /// @dev A RECIPIENT THAT RE-ENTERS `withdraw` TAKES ITS OWN CREDIT ONCE, and another recipient's credit stays whole.
+    /// 1 ether at 30 bps is 0.003 ether per order, so the vault holds 0.006 ether before either withdrawal.
+    function testReentrantFeeRecipientTakesOnlyItsOwnCredit() public {
+        ReentrantFeeRecipient recipient = new ReentrantFeeRecipient(vault);
+        NinseiEscrow honest = fundedBuy(30, FEE_TO);
+        NinseiEscrow hostile = fundedBuy(30, address(recipient));
+        vm.warp(MID);
+        honest.claim(HALF_CLAIMER);
+        hostile.claim(HALF_CLAIMER);
+        require(address(vault).balance == 0.006 ether, "both fees must be in the vault");
+
+        recipient.pull();
+        require(address(recipient).balance == 0.003 ether, "the re-entrant recipient must take only its own fee");
+        require(vault.balanceOf(address(recipient)) == 0, "its withdrawn credit must be zero");
+        require(address(vault).balance == 0.003 ether, "the other fee must stay in the vault");
+        require(vault.balanceOf(FEE_TO) == 0.003 ether, "the other credit must stay whole");
+
+        vm.prank(FEE_TO);
+        vault.withdraw();
+        require(FEE_TO.balance == 0.003 ether, "the other recipient must still withdraw its fee");
+        require(address(vault).balance == 0, "the vault must be empty");
     }
 
     // =====================================================================================
