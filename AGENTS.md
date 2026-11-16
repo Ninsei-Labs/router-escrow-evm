@@ -19,6 +19,13 @@ is kept by whoever writes and reviews a change.
 - No secrets and no real wallet or account addresses, keys or tokens. Tests use made-up values.
 - Code, commits and pull requests describe the change, not the conversation behind it.
 
+## Tests
+
+Tests follow docs/TESTING.md, the organisation's test standard, kept in sync from Ninsei-Labs/.github. Read
+it before writing or changing a test.
+
+@docs/TESTING.md
+
 ## Source fingerprint
 
 - **Always refresh `sources` in the same change.** Any edit to a `.sol` file, or to a support file
