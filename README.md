@@ -219,11 +219,16 @@ npm test                             # will run this too, if forge is in PATH
 
 `test/fuzz/EscrowFuzzHarness.sol` is the state machine: one funded BUY order, the provider as the claimer, and
 the real factory, clone and cashier behind it. It exposes `markReady`, `claim`, `refund`, `decline` and the
-stray-ETH rescue as actions, and checks eight properties: outcomes are exclusive, a closed order is empty, the
-tip fits the payout, ETH is conserved, the fee is credited only on a claim, the provider is paid once, a
-refund makes the locker whole, and the read surface executes. The same contract is driven by Foundry's invariant
-engine in every `forge test` (32 runs, depth 32), by a 60-second Echidna and Medusa campaign on every contract
-change, and by the manual **deep fuzz** workflow for a longer search.
+stray-ETH rescue as actions; each timed action warps to a time the fuzzer chooses (-2 to +2 seconds around
+`readyBy` and `t1`, inside the early window, or a day after `t1`). It checks that every mark, claim, refund and
+decline succeeds exactly when the order's state and the clock allow it, that outcomes are exclusive, a closed order
+is empty, the tip fits the payout, ETH is conserved, the fee is credited only on a claim, the provider is paid
+once, a refund makes the locker whole, the BadTerms action reaches `BadTerms`, and the read surface executes.
+`test/fuzz/MultiOrderFuzzHarness.sol` puts three orders under one factory and one cashier with the same time choice
+and window check; the first order's fee recipient re-enters `withdraw`, and each recipient's credit plus the ETH it
+holds must equal the fees of its claimed orders. Both are driven by Foundry's invariant engine in every
+`forge test` (32 runs, depth 32) and by the manual **deep fuzz** workflow for a longer search; the single-order
+harness also runs in a 60-second Echidna and Medusa campaign on every contract change.
 
 ```bash
 # local Echidna
