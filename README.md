@@ -227,14 +227,16 @@ once, a refund makes the locker whole, the BadTerms action reaches `BadTerms`, a
 `test/fuzz/MultiOrderFuzzHarness.sol` puts three orders under one factory and one cashier with the same time choice
 and window check; the first order's fee recipient re-enters `withdraw`, and each recipient's credit plus the ETH it
 holds must equal the fees of its claimed orders. Both are driven by Foundry's invariant engine in every
-`forge test` (32 runs, depth 32) and by the manual **deep fuzz** workflow for a longer search; the single-order
-harness also runs in a 60-second Echidna and Medusa campaign on every contract change.
+`forge test` (32 runs, depth 32), by a 60-second Echidna and Medusa campaign on every contract change, and by the
+manual **deep fuzz** workflow for a longer search.
 
 ```bash
 # local Echidna
 echidna test/fuzz/EscrowFuzzHarness.sol --contract EscrowFuzzHarness --config echidna.yaml --timeout 300
+echidna test/fuzz/MultiOrderFuzzHarness.sol --contract MultiOrderFuzzHarness --config echidna.yaml --timeout 300
 # local Medusa
 medusa fuzz --config medusa.json --timeout 300
+medusa fuzz --config medusa-multi.json --timeout 300
 ```
 
 Actions → **deep fuzz** → Run workflow, with `tool` (`both`, `medusa` or `echidna`) and campaign seconds. The
