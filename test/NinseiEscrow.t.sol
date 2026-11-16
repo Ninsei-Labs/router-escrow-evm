@@ -1118,6 +1118,37 @@ contract NinseiEscrowTest {
         require(address(atT1).balance == AMOUNT, "funds must stay in escrow at t1");
     }
 
+    /// @dev AN UNMARKED CLAIM OPENS AT `readyBy` ITSELF: one second before it the claim is NotReady, at it the claimer
+    /// is paid.
+    function testUnmarkedClaimOpensExactlyAtReadyBy() public {
+        NinseiEscrow escrow = fundedOrder();
+        vm.warp(READY_BY - 1);
+        vm.expectRevert(NinseiEscrow.NotReady.selector);
+        escrow.claim(HALF_CLAIMER);
+        vm.warp(READY_BY);
+        escrow.claim(HALF_CLAIMER);
+        require(escrow.claimed(), "an unmarked claim at readyBy must succeed");
+        require(providerAddr().balance == AMOUNT, "an unmarked claim at readyBy must pay the claimer");
+    }
+
+    /// @dev THE UNMARKED EARLY REFUND CLOSES AT `readyBy` ITSELF: one second before it the locker is repaid, at it and
+    /// after it the refund is TooEarly (the late refund opens only at `t1`).
+    function testUnmarkedRefundClosesExactlyAtReadyBy() public {
+        NinseiEscrow early = fundedOrder();
+        NinseiEscrow atReadyBy = fundedOrder();
+        vm.warp(READY_BY - 1);
+        early.refund(HALF_LOCKER);
+        require(early.refunded(), "an unmarked refund before readyBy must succeed");
+        require(LOCKER.balance == AMOUNT, "an unmarked refund before readyBy must repay the locker");
+        vm.warp(READY_BY);
+        vm.expectRevert(NinseiEscrow.TooEarly.selector);
+        atReadyBy.refund(HALF_LOCKER);
+        vm.warp(READY_BY + 1);
+        vm.expectRevert(NinseiEscrow.TooEarly.selector);
+        atReadyBy.refund(HALF_LOCKER);
+        require(address(atReadyBy).balance == AMOUNT, "the deposit must stay in the escrow");
+    }
+
     function testRefundWindowsDoNotOverlapClaim() public {
         bool fails;
         // 1) BEFORE readyBy, NO MARK: the refund is OPEN.

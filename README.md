@@ -240,7 +240,8 @@ in CI is the regression signal; reports and corpora from the manual run are uplo
 What is covered: the order conditions (a zero commitment, zero points including the view point,
 `claimer == locker`, a zero amount, coinciding and swapped deadlines - all rejected), the exact deposit amount,
 the ban on a second deposit, `markReady` only by the depositor and only in their own window, **`markReady` before the money is deposited**,
-`claim` with the right/wrong half, `claim` without `ready`, `claim` after `t1` and **exactly at `t1`**,
+`claim` with the right/wrong half, `claim` without `ready` (refused one second before `readyBy`, paid **exactly at
+`readyBy`**), the unmarked early `refund` closing **exactly at `readyBy`**, `claim` after `t1` and **exactly at `t1`**,
 `refund` before `t1` (by nobody, including the depositor) and after `t1` (by anyone, but the money goes to the `locker`,
 not the caller), **the claimer's `decline` (the whole balance, the fee included, back to the `locker`, no half
 revealed, forbidden once `ready` is set - the node's own rule is its recorded payout txid, never a search of the
