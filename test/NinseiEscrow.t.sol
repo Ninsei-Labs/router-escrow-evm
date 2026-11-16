@@ -1617,19 +1617,45 @@ contract NinseiEscrowTest {
     function testFeeAmountMustMatchTheRate() public {
         OrderQuote.Quote memory q = buyQuote(AMOUNT, FEE_BPS, FEE_TO);
         q.fee = q.fee + 1;
-        vm.deal(address(this), AMOUNT * 2);
-        bool fails;
-        fails = !tryCreate(q, commitOf(HALF_LOCKER), AMOUNT);
-        require(fails, "a fee that disagrees with the rate must be rejected");
+        expectBadFee(q);
     }
 
-    /// @dev AN EMPTY RECIPIENT WITH A NON-ZERO RATE IS A BROKEN ORDER.
+    /// @dev AN EMPTY RECIPIENT WITH A NON-ZERO RATE IS A BROKEN ORDER: the claim would have nowhere to credit the fee.
     function testZeroRecipientWithNonZeroRateIsRejected() public {
-        OrderQuote.Quote memory q = buyQuote(AMOUNT, FEE_BPS, address(0));
-        vm.deal(address(this), AMOUNT * 2);
-        bool fails;
-        fails = !tryCreate(q, commitOf(HALF_LOCKER), AMOUNT);
-        require(fails, "a non-zero fee with the zero recipient must be rejected");
+        expectBadFee(buyQuote(AMOUNT, FEE_BPS, address(0)));
+    }
+
+    /// @dev THE FEE ROUNDS DOWN, WORKED BY HAND: 333,333 wei at 30 bps is 9,999,990 / 10,000 = 999.999 wei, so the
+    /// signed fee is 999. A quote that says 1,000 is refused, and so is a fee far above the 2% cap in wei under a rate
+    /// inside it. The deposit always matches the quoted fee, so only the fee check can refuse.
+    function testFeeMustEqualTheRoundedDownRate() public {
+        OrderQuote.Quote memory q = buyQuote(333_333, 30, FEE_TO);
+        q.fee = 999;
+        NinseiEscrow escrow = createWith(q, commitOf(HALF_LOCKER), 333_333 + 999);
+        require(escrow.fee() == 999, "999 wei is the rounded-down fee");
+
+        q = buyQuote(333_333, 30, FEE_TO);
+        q.fee = 1_000;
+        expectBadFee(q);
+        q = buyQuote(AMOUNT, 30, FEE_TO);
+        q.fee = 0.5 ether;
+        expectBadFee(q);
+
+        vm.warp(MID);
+        escrow.claim(HALF_CLAIMER);
+        require(providerAddr().balance == 333_333, "a buy pays the claimer the whole amount");
+        require(vault.balanceOf(FEE_TO) == 999, "the recipient is credited the rounded-down fee");
+    }
+
+    /// @dev A BUY DEPOSITS `amount + fee`. Funding exactly that keeps WrongAmount out of the way, so the refusal can
+    /// only come from the fee check; with `amount` alone a missing fee guard would still look green.
+    function expectBadFee(OrderQuote.Quote memory q) private {
+        (bytes32 r, bytes32 s, uint8 v) = signFor(q, address(factory));
+        uint256 deposit = q.amount + q.fee;
+        vm.deal(q.locker, deposit);
+        vm.prank(q.locker);
+        vm.expectRevert(NinseiEscrow.BadFee.selector);
+        factory.createOrderAndFund{value: deposit}(q, r, s, v);
     }
 
     /// @dev A FAILED DEAL COSTS NOTHING: the refund returns everything deposited, the cashier is untouched.

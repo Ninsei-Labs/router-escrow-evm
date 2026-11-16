@@ -251,7 +251,9 @@ tokens), ETH and tokens going to the `locker` after `claim` and after `refund`, 
 and `address(0)` for a token, a lying token (`transfer` returned `false`) and a token without `transfer`, plus the
 fee: `amount + fee` in `fund` (and a refusal on `amount` without the fee), the recipient receiving exactly `fee`,
 the claimer exactly `amount`, the refund returning `amount + fee` IN FULL, `rescueStrayEth` not giving the fee
-to the depositor, the factory rejecting a rate above the cap, `feeFor` rounding down and matching the order's `fee`.
+to the depositor, the factory rejecting a rate above the cap, and the signed `fee` rounding down (333,333 wei at
+30 bps is 999 wei) and refused with `BadFee` when it disagrees with the rate or has no recipient, with the full
+`amount + fee` deposited so that no other check can refuse first.
 
 The tokens for these checks are declared **in the test file itself** (`TestToken`, `LyingToken`,
 `TokenWithoutTransfer`) - like the cheat codes, without external libraries.

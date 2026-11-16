@@ -38,8 +38,8 @@ const PREFIX = "mvp/contracts/";
 
 // Canonical digests: sha256 of the listing lines, sorted by path, joined with "\n", no trailing newline.
 // SOURCES_DIGEST pins THIS tree: it moves with sources.txt whenever a source changes, and the change is stated here.
-const SOURCES_DIGEST = "f5fef41b51a2c3ab4aa53664139f275add135cb5e0c90d614b2cb1d756a834b2";
-const SUPPORT_DIGEST = "4458aa3096151d936ebd24b2c1b6b00a663fd2e1c1d0fd3d7068515a54535f53";
+const SOURCES_DIGEST = "6e91eadf431a1ece9e86b82acffe84fe42e8f14c466403f29dea06d9efac2a75";
+const SUPPORT_DIGEST = "cb24c830d3ba42e9b0511e16da4f31bbda7faf9be6fc2586d7fc0b370521a43e";
 
 const SOURCES_FILE = join(ROOT, "fingerprint", "sources.txt");
 const SUPPORT_FILE = join(ROOT, "fingerprint", "support.txt");
