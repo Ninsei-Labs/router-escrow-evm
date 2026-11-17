@@ -1,14 +1,15 @@
 name: security
 
-# TWO ANALYZERS, ONE GATE. Slither and Aderyn overlap, but neither contains the other: Aderyn is fast and reads the
-# Foundry tree as source, Slither follows the compiled graph. Both run on every pull request and on main, and the same
-# workflow is called by the deploy job, so a deployment cannot start on a tree the analyzers have not seen.
+# THREE ANALYZERS, ONE GATE. Slither follows the compiled graph; Semgrep reads source patterns from real exploits;
+# Solhint checks the source for security rules. Slither and Semgrep are the blocking pair; Solhint reports warnings
+# and blocks errors. All three run on every pull request and on main, and the same workflow is called by the deploy
+# job, so a deployment cannot start on a tree the analyzers have not seen.
 #
 # `fail-on: medium` on purpose. The lowest levels stay visible in the report/SARIF and in the job log without turning
-# every run red; a medium or high finding blocks. Aderyn 0.6 has only high and low, so its high count is the same
-# rule: low is the floor. The design-level detectors that are always true here (a fixed recipient from signed
-# terms, deadline timestamps, the low-s rule applied by hand) are excluded in slither.config.json, with the reason
-# written in foundry.toml, rather than being ignored one by one at each run.
+# every run red; a medium or high finding blocks. Semgrep's Solidity support is experimental, so its report is read
+# by the same gate: an ERROR finding blocks. The design-level detectors that are always true here (a fixed recipient
+# from signed terms, deadline timestamps, the low-s rule applied by hand) are excluded in slither.config.json, with
+# the reason written in foundry.toml, rather than being ignored one by one at each run.
 
 on:
   pull_request:
@@ -22,6 +23,12 @@ permissions:
   contents: read
   security-events: write
   actions: read
+
+env:
+  SEMGREP_VERSION: 1.185.0
+  # The registry pack can change without a commit here. Pin the rule source to the upstream commit the baseline
+  # was read against; the checkout below uses this exact revision.
+  SEMGREP_RULES_SHA: 2e878a89ac7bba1f8435e8a68e3ecb7700096cd5
 
 jobs:
   slither:
@@ -74,8 +81,8 @@ jobs:
           path: slither.sarif
           if-no-files-found: ignore
 
-  aderyn:
-    name: Aderyn
+  semgrep:
+    name: Semgrep
     if: github.event_name != 'pull_request' || github.event.pull_request.draft == false
     runs-on: ubuntu-latest
     timeout-minutes: 15
@@ -83,38 +90,72 @@ jobs:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
-      # ADERYN READS THE TREE, so it needs no compiler of its own; Foundry is here because the project layout is Foundry
-      # and a future Aderyn build may compile.
-      - name: Install Foundry v1.9.0
-        uses: foundry-rs/foundry-toolchain@dba66c27052e63476d886f22216e119ba7e615bf # v1
-        with:
-          version: v1.9.0
-
-      # THE CLI IS RUN DIRECTLY, NOT THROUGH THE ACTION. The action deletes its markdown and JSON reports after
-      # reading them, so a red gate left no artifact to inspect. Two runs keep the count and the human report.
-      - name: Install Aderyn
-        run: npm install -g @cyfrin/aderyn@0.6
-
-      - name: Run Aderyn
+      - name: Install Semgrep
         run: |
-          set -eu
-          aderyn . -o aderyn-report.json --skip-update-check
-          aderyn . -o aderyn-report.md --no-snippets --skip-update-check
+          python3 -m venv "$RUNNER_TEMP/semgrep"
+          "$RUNNER_TEMP/semgrep/bin/pip" install --quiet "semgrep==$SEMGREP_VERSION"
+          "$RUNNER_TEMP/semgrep/bin/semgrep" --version
 
-      # THE GATE AND THE LOG ARE ONE STEP. Aderyn 0.6 has only high and low: low is the floor and is printed, a high
-      # issue exits non-zero. The report still uploads with `if: always()` below.
-      - name: Print and gate the Aderyn findings
+      - name: Fetch the pinned Semgrep rules
+        run: |
+          rules="$RUNNER_TEMP/semgrep-rules"
+          git clone --quiet https://github.com/Decurity/semgrep-smart-contracts.git "$rules"
+          git -C "$rules" checkout --quiet "$SEMGREP_RULES_SHA"
+          test -f "$rules/solidity/security/no-slippage-check.yaml"
+          git -C "$rules" rev-parse HEAD
+
+      # The scan walks the tree and excludes generated and test material: a new root contract is picked up without
+      # editing this workflow. Solidity support in the rule pack is experimental; only an ERROR finding blocks.
+      - name: Run Semgrep
+        run: |
+          "$RUNNER_TEMP/semgrep/bin/semgrep" scan \
+            --config "$RUNNER_TEMP/semgrep-rules/solidity" \
+            --json --output semgrep-report.json \
+            --metrics off --quiet \
+            --exclude test --exclude script --exclude out --exclude cache \
+            --exclude broadcast --exclude crytic-export .
+
+      - name: Print and gate the Semgrep findings
         if: always()
-        run: node tools/security-report.mjs aderyn aderyn-report.json
+        run: node tools/security-report.mjs semgrep semgrep-report.json
 
-      # THE REPORT IS AN ARTIFACT EVEN WHEN THE GATE IS RED: a high finding must be readable without rerunning the
-      # analyzer on a laptop, and the markdown names the detector and the line.
-      - name: Keep the Aderyn report
+      - name: Keep the Semgrep report
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
-          name: aderyn-report
-          path: |
-            aderyn-report.md
-            aderyn-report.json
+          name: semgrep-report
+          path: semgrep-report.json
+          if-no-files-found: ignore
+
+  solhint:
+    name: Solhint
+    if: github.event_name != 'pull_request' || github.event.pull_request.draft == false
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
+        with:
+          node-version: '24'
+
+      - name: Install Solhint 6.2.5
+        run: npm install --global solhint@6.2.5
+
+      # The config keeps style out. The security rules are errors; low-level calls, inline assembly and timestamps
+      # are warnings because the contract design uses them deliberately, and the report keeps them visible.
+      - name: Run Solhint
+        run: solhint '*.sol' --config .solhint.json --formatter json > solhint-report.json
+
+      - name: Print and gate the Solhint findings
+        if: always()
+        run: node tools/security-report.mjs solhint solhint-report.json
+
+      - name: Keep the Solhint report
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: solhint-report
+          path: solhint-report.json
           if-no-files-found: ignore
