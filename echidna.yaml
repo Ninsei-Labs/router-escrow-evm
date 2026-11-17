@@ -9,5 +9,5 @@ seqLen: 100
 testLimit: 1000000000
 timeout: 300
 shrinkLimit: 5000
-# The harness funds one order and then warps itself into the claim or refund window; the fuzzer only picks calls.
+# The harness funds one order; each timed action warps to one of the times around readyBy and t1 the fuzzer picks.
 balanceContract: 100000000000000000000

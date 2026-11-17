@@ -6,6 +6,7 @@ import {NinseiEscrowFactory} from "../NinseiEscrowFactory.sol";
 import {NinseiFeeVault} from "../NinseiFeeVault.sol";
 import {NinseiMakerRegistry} from "../NinseiMakerRegistry.sol";
 import {OrderQuote} from "../OrderQuote.sol";
+import {ReentrantFeeRecipient} from "./helpers/ReentrantFeeRecipient.sol";
 
 /// @dev A minimal Foundry cheat-code interface. Declared here rather than taken from forge-std, deliberately:
 /// the "zero dependencies" rule applies to the tests too - an extra submodule in the repository is not needed.
@@ -1118,6 +1119,37 @@ contract NinseiEscrowTest {
         require(address(atT1).balance == AMOUNT, "funds must stay in escrow at t1");
     }
 
+    /// @dev AN UNMARKED CLAIM OPENS AT `readyBy` ITSELF: one second before it the claim is NotReady, at it the claimer
+    /// is paid.
+    function testUnmarkedClaimOpensExactlyAtReadyBy() public {
+        NinseiEscrow escrow = fundedOrder();
+        vm.warp(READY_BY - 1);
+        vm.expectRevert(NinseiEscrow.NotReady.selector);
+        escrow.claim(HALF_CLAIMER);
+        vm.warp(READY_BY);
+        escrow.claim(HALF_CLAIMER);
+        require(escrow.claimed(), "an unmarked claim at readyBy must succeed");
+        require(providerAddr().balance == AMOUNT, "an unmarked claim at readyBy must pay the claimer");
+    }
+
+    /// @dev THE UNMARKED EARLY REFUND CLOSES AT `readyBy` ITSELF: one second before it the locker is repaid, at it and
+    /// after it the refund is TooEarly (the late refund opens only at `t1`).
+    function testUnmarkedRefundClosesExactlyAtReadyBy() public {
+        NinseiEscrow early = fundedOrder();
+        NinseiEscrow atReadyBy = fundedOrder();
+        vm.warp(READY_BY - 1);
+        early.refund(HALF_LOCKER);
+        require(early.refunded(), "an unmarked refund before readyBy must succeed");
+        require(LOCKER.balance == AMOUNT, "an unmarked refund before readyBy must repay the locker");
+        vm.warp(READY_BY);
+        vm.expectRevert(NinseiEscrow.TooEarly.selector);
+        atReadyBy.refund(HALF_LOCKER);
+        vm.warp(READY_BY + 1);
+        vm.expectRevert(NinseiEscrow.TooEarly.selector);
+        atReadyBy.refund(HALF_LOCKER);
+        require(address(atReadyBy).balance == AMOUNT, "the deposit must stay in the escrow");
+    }
+
     function testRefundWindowsDoNotOverlapClaim() public {
         bool fails;
         // 1) BEFORE readyBy, NO MARK: the refund is OPEN.
@@ -1617,19 +1649,45 @@ contract NinseiEscrowTest {
     function testFeeAmountMustMatchTheRate() public {
         OrderQuote.Quote memory q = buyQuote(AMOUNT, FEE_BPS, FEE_TO);
         q.fee = q.fee + 1;
-        vm.deal(address(this), AMOUNT * 2);
-        bool fails;
-        fails = !tryCreate(q, commitOf(HALF_LOCKER), AMOUNT);
-        require(fails, "a fee that disagrees with the rate must be rejected");
+        expectBadFee(q);
     }
 
-    /// @dev AN EMPTY RECIPIENT WITH A NON-ZERO RATE IS A BROKEN ORDER.
+    /// @dev AN EMPTY RECIPIENT WITH A NON-ZERO RATE IS A BROKEN ORDER: the claim would have nowhere to credit the fee.
     function testZeroRecipientWithNonZeroRateIsRejected() public {
-        OrderQuote.Quote memory q = buyQuote(AMOUNT, FEE_BPS, address(0));
-        vm.deal(address(this), AMOUNT * 2);
-        bool fails;
-        fails = !tryCreate(q, commitOf(HALF_LOCKER), AMOUNT);
-        require(fails, "a non-zero fee with the zero recipient must be rejected");
+        expectBadFee(buyQuote(AMOUNT, FEE_BPS, address(0)));
+    }
+
+    /// @dev THE FEE ROUNDS DOWN, WORKED BY HAND: 333,333 wei at 30 bps is 9,999,990 / 10,000 = 999.999 wei, so the
+    /// signed fee is 999. A quote that says 1,000 is refused, and so is a fee far above the 2% cap in wei under a rate
+    /// inside it. The deposit always matches the quoted fee, so only the fee check can refuse.
+    function testFeeMustEqualTheRoundedDownRate() public {
+        OrderQuote.Quote memory q = buyQuote(333_333, 30, FEE_TO);
+        q.fee = 999;
+        NinseiEscrow escrow = createWith(q, commitOf(HALF_LOCKER), 333_333 + 999);
+        require(escrow.fee() == 999, "999 wei is the rounded-down fee");
+
+        q = buyQuote(333_333, 30, FEE_TO);
+        q.fee = 1_000;
+        expectBadFee(q);
+        q = buyQuote(AMOUNT, 30, FEE_TO);
+        q.fee = 0.5 ether;
+        expectBadFee(q);
+
+        vm.warp(MID);
+        escrow.claim(HALF_CLAIMER);
+        require(providerAddr().balance == 333_333, "a buy pays the claimer the whole amount");
+        require(vault.balanceOf(FEE_TO) == 999, "the recipient is credited the rounded-down fee");
+    }
+
+    /// @dev A BUY DEPOSITS `amount + fee`. Funding exactly that keeps WrongAmount out of the way, so the refusal can
+    /// only come from the fee check; with `amount` alone a missing fee guard would still look green.
+    function expectBadFee(OrderQuote.Quote memory q) private {
+        (bytes32 r, bytes32 s, uint8 v) = signFor(q, address(factory));
+        uint256 deposit = q.amount + q.fee;
+        vm.deal(q.locker, deposit);
+        vm.prank(q.locker);
+        vm.expectRevert(NinseiEscrow.BadFee.selector);
+        factory.createOrderAndFund{value: deposit}(q, r, s, v);
     }
 
     /// @dev A FAILED DEAL COSTS NOTHING: the refund returns everything deposited, the cashier is untouched.
@@ -1874,6 +1932,29 @@ contract NinseiEscrowTest {
         first.claim(HALF_CLAIMER);
         second.claim(HALF_CLAIMER);
         require(vault.balanceOf(FEE_TO) == 2 * fee, "the vault must accumulate per recipient");
+    }
+
+    /// @dev A RECIPIENT THAT RE-ENTERS `withdraw` TAKES ITS OWN CREDIT ONCE, and another recipient's credit stays whole.
+    /// 1 ether at 30 bps is 0.003 ether per order, so the vault holds 0.006 ether before either withdrawal.
+    function testReentrantFeeRecipientTakesOnlyItsOwnCredit() public {
+        ReentrantFeeRecipient recipient = new ReentrantFeeRecipient(vault);
+        NinseiEscrow honest = fundedBuy(30, FEE_TO);
+        NinseiEscrow hostile = fundedBuy(30, address(recipient));
+        vm.warp(MID);
+        honest.claim(HALF_CLAIMER);
+        hostile.claim(HALF_CLAIMER);
+        require(address(vault).balance == 0.006 ether, "both fees must be in the vault");
+
+        recipient.pull();
+        require(address(recipient).balance == 0.003 ether, "the re-entrant recipient must take only its own fee");
+        require(vault.balanceOf(address(recipient)) == 0, "its withdrawn credit must be zero");
+        require(address(vault).balance == 0.003 ether, "the other fee must stay in the vault");
+        require(vault.balanceOf(FEE_TO) == 0.003 ether, "the other credit must stay whole");
+
+        vm.prank(FEE_TO);
+        vault.withdraw();
+        require(FEE_TO.balance == 0.003 ether, "the other recipient must still withdraw its fee");
+        require(address(vault).balance == 0, "the vault must be empty");
     }
 
     // =====================================================================================

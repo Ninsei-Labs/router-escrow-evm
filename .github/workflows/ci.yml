@@ -81,7 +81,8 @@ jobs:
 
       # THE SHORT FUZZ LAYER RUNS ON EVERY CONTRACT CHANGE. The Foundry suite already executes the same
       # properties; this is the independent state-machine search that catches a harness blind spot. Sixty seconds
-      # per engine keeps the job bounded; the manual deep-fuzz workflow remains the place for a long campaign.
+      # per engine and harness keeps the job bounded; the manual deep-fuzz workflow remains the place for a long
+      # campaign.
       - name: Set up Python for the fuzz compilers
         uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
         with:
@@ -105,7 +106,10 @@ jobs:
       - name: Medusa short campaign
         run: |
           set -o pipefail
-          medusa fuzz --config medusa.json --timeout 60 --corpus-dir "$RUNNER_TEMP/medusa-corpus" 2>&1 | tee medusa-report.txt
+          for config in medusa.json medusa-multi.json; do
+            name="${config%.json}"
+            medusa fuzz --config "$config" --timeout 60 --corpus-dir "$RUNNER_TEMP/$name-corpus" 2>&1 | tee "$name-report.txt"
+          done
 
       - name: Install Echidna
         run: |
@@ -119,6 +123,8 @@ jobs:
       - name: Echidna short campaign
         run: |
           set -o pipefail
-          echidna test/fuzz/EscrowFuzzHarness.sol --contract EscrowFuzzHarness --config echidna.yaml \
-            --timeout 60 --corpus-dir "$RUNNER_TEMP/echidna-corpus" \
-            --coverage-dir "$RUNNER_TEMP/echidna-coverage" 2>&1 | tee echidna-report.txt
+          for contract in EscrowFuzzHarness MultiOrderFuzzHarness; do
+            echidna "test/fuzz/$contract.sol" --contract "$contract" --config echidna.yaml \
+              --timeout 60 --corpus-dir "$RUNNER_TEMP/echidna-$contract-corpus" \
+              --coverage-dir "$RUNNER_TEMP/echidna-$contract-coverage" 2>&1 | tee "echidna-$contract-report.txt"
+          done

@@ -93,6 +93,9 @@ contract EscrowFuzzHarness {
     bytes32 public quoteSigR;
     bytes32 public quoteSigS;
     uint8 public quoteSigV;
+    /// @dev Cleared the first time a timed action's outcome disagrees with its window, and never set again: a later
+    /// action moves the clock, so the property must keep what an earlier call saw.
+    bool public windowsExact = true;
     bool public rejectRefund;
     bool public badTermsRan;
     bool public badTermsExpected;
@@ -186,29 +189,70 @@ contract EscrowFuzzHarness {
         return abi.encodePacked(proxy, abi.encode(quote, sigR, sigS, sigV));
     }
 
-    /// @dev The claimer marks the order ready while it is still before `readyBy`.
-    function markReadyAction() external {
-        VM.warp(uint256(readyBy) - 1);
-        try escrow.markReady() {} catch {}
+    /// @dev THE FUZZER CHOOSES THE TIME: -2 to +2 seconds around `readyBy` and around `t1`, inside the early window,
+    /// or a day after `t1`. Boundary bugs live in those seconds, and nobody has to name them.
+    function _warp(uint8 time) private {
+        uint256 slot = uint256(time) % 12;
+        if (slot < 5) VM.warp(uint256(readyBy) - 2 + slot);
+        else if (slot < 10) VM.warp(uint256(t1) - 7 + slot);
+        else if (slot == 10) VM.warp(uint256(readyBy) - 12 hours);
+        else VM.warp(uint256(t1) + 1 days);
     }
 
-    /// @dev Anyone can send the claim: the harness is not the claimer, so the tip goes to it.
-    function claimAction() external {
-        VM.warp(uint256(readyBy) + 1);
-        try escrow.claim(halfClaimer) {} catch {}
+    function _open() private view returns (bool) {
+        return !escrow.claimed() && !escrow.refunded();
     }
 
-    /// @dev After `t1` the locker's half returns the whole balance.
-    function refundAction() external {
-        VM.warp(uint256(t1) + 1);
-        try escrow.refund(halfLocker) {} catch {}
+    /// @dev Record whether a timed action succeeded exactly when its window says it must. Every party here accepts
+    /// ETH and every half is right, so the window and the order's state are the only reasons left to refuse.
+    function _expect(bool expected, bool succeeded) private {
+        if (expected != succeeded) windowsExact = false;
     }
 
-    /// @dev The claimer closes an order that is not ready yet.
-    function declineAction() external {
-        VM.warp(uint256(readyBy) - 1);
+    /// @dev The locker (this harness) marks the order ready: once, on an open order, only before `readyBy`.
+    function markReadyAction(uint8 time) external {
+        _warp(time);
+        bool expected = _open() && !escrow.ready() && block.timestamp < readyBy;
+        bool succeeded;
+        try escrow.markReady() {
+            succeeded = true;
+        } catch {}
+        _expect(expected, succeeded);
+    }
+
+    /// @dev Anyone can send the claim: the harness is not the claimer, so the tip goes to it. The claim is open before
+    /// `t1`, and before `readyBy` only with the mark.
+    function claimAction(uint8 time) external {
+        _warp(time);
+        bool expected = _open() && (escrow.ready() || block.timestamp >= readyBy) && block.timestamp < t1;
+        bool succeeded;
+        try escrow.claim(halfClaimer) {
+            succeeded = true;
+        } catch {}
+        _expect(expected, succeeded);
+    }
+
+    /// @dev The locker's half returns the whole balance before `readyBy` while there is no mark, or from `t1`.
+    function refundAction(uint8 time) external {
+        _warp(time);
+        bool expected = _open() && (block.timestamp >= t1 || (!escrow.ready() && block.timestamp < readyBy));
+        bool succeeded;
+        try escrow.refund(halfLocker) {
+            succeeded = true;
+        } catch {}
+        _expect(expected, succeeded);
+    }
+
+    /// @dev The claimer closes an open order that is not ready, at any time.
+    function declineAction(uint8 time) external {
+        _warp(time);
+        bool expected = _open() && !escrow.ready();
+        bool succeeded;
         VM.prank(provider);
-        try escrow.decline() {} catch {}
+        try escrow.decline() {
+            succeeded = true;
+        } catch {}
+        _expect(expected, succeeded);
     }
 
     /// @dev After closing, anything forced in goes back to the locker.
@@ -255,9 +299,9 @@ contract EscrowFuzzHarness {
     }
 
     /// @dev Make the locker refuse the refund for one call, so the escrow's TransferFailed branch runs.
-    function rejectRefundAction() external {
+    function rejectRefundAction(uint8 time) external {
         if (escrow.claimed() || escrow.refunded()) return;
-        VM.warp(uint256(t1) + 1);
+        _warp(time);
         rejectRefund = true;
         try escrow.refund(halfLocker) {} catch {}
         rejectRefund = false;
@@ -292,6 +336,11 @@ contract EscrowFuzzHarness {
 
     // ---------------------------------------------------------------- the properties
     // Echidna reads the `echidna_` prefix; Medusa reads `property_`. They are aliases of one body.
+
+    /// @notice Every mark, claim, refund and decline succeeded exactly when the order's state and the clock allowed it.
+    function echidna_windows_are_exact() public view returns (bool) {
+        return windowsExact;
+    }
 
     /// @notice A closed order cannot be both claimed and refunded.
     function echidna_outcomes_are_exclusive() public view returns (bool) {
@@ -379,6 +428,10 @@ contract EscrowFuzzHarness {
 
     function property_surface_reads() external view returns (bool) {
         return echidna_surface_reads();
+    }
+
+    function property_windows_are_exact() external view returns (bool) {
+        return echidna_windows_are_exact();
     }
 
     function property_outcomes_are_exclusive() external view returns (bool) {

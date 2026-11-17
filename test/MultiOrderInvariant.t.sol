@@ -18,6 +18,10 @@ contract MultiOrderInvariantTest {
         targets[0] = address(harness);
     }
 
+    function invariant_windows_are_exact() public view {
+        require(harness.property_windows_are_exact(), "a timed action disagreed with its window");
+    }
+
     function invariant_outcomes_are_exclusive() public view {
         require(harness.property_outcomes_are_exclusive(), "claimed and refunded at once");
     }

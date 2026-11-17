@@ -5,6 +5,7 @@ import {OrderQuote} from "../../OrderQuote.sol";
 import {NinseiEscrow} from "../../NinseiEscrow.sol";
 import {NinseiEscrowFactory} from "../../NinseiEscrowFactory.sol";
 import {NinseiFeeVault} from "../../NinseiFeeVault.sol";
+import {ReentrantFeeRecipient} from "../helpers/ReentrantFeeRecipient.sol";
 
 interface IMultiFuzzVm {
     function deal(address who, uint256 amount) external;
@@ -51,6 +52,11 @@ contract MultiOrderFuzzHarness {
     }
 
     address public provider;
+    /// @dev The fee recipient of the first order. It re-enters `withdraw` from its payout, so the vault's
+    /// properties are tested against a hostile recipient, not only against plain addresses.
+    ReentrantFeeRecipient public reentrantRecipient;
+    /// @dev Cleared the first time a timed action's outcome disagrees with its window, and never set again.
+    bool public windowsExact = true;
     NinseiEscrowFactory public factory;
     NinseiFeeVault public vault;
     MultiFuzzRegistry public registry;
@@ -61,8 +67,6 @@ contract MultiOrderFuzzHarness {
     uint256 public t1;
 
     Order[] private orders;
-    /// @dev Fees already paid out. A recipient's remaining credit is its claimed fees minus this amount.
-    mapping(address => uint256) private withdrawn;
 
     constructor() payable {
         VM.deal(address(this), 100 ether);
@@ -74,7 +78,8 @@ contract MultiOrderFuzzHarness {
         readyBy = block.timestamp + 1 days;
         t1 = block.timestamp + 2 days;
 
-        _makeOrder(1 ether, 100, address(0xFEE1), 1);
+        reentrantRecipient = new ReentrantFeeRecipient(vault);
+        _makeOrder(1 ether, 100, address(reentrantRecipient), 1);
         _makeOrder(2 ether, 50, address(0xFEE2), 2);
         _makeOrder(0.5 ether, 200, address(0xFEE3), 3);
     }
@@ -154,43 +159,90 @@ contract MultiOrderFuzzHarness {
 
     // ACTIONS: EACH ONE NAMES THE ORDER IT TOUCHES.
 
-    function markReadyAction(uint256 i) external {
-        i = i % orders.length;
-        VM.warp(readyBy - 1);
-        try orders[i].escrow.markReady() {} catch {}
+    /// @dev THE FUZZER CHOOSES THE TIME: -2 to +2 seconds around `readyBy` and around `t1`, inside the early window,
+    /// or a day after `t1`. Boundary bugs live in those seconds, and nobody has to name them.
+    function _warp(uint8 time) private {
+        uint256 slot = uint256(time) % 12;
+        if (slot < 5) VM.warp(readyBy - 2 + slot);
+        else if (slot < 10) VM.warp(t1 - 7 + slot);
+        else if (slot == 10) VM.warp(readyBy - 12 hours);
+        else VM.warp(t1 + 1 days);
     }
 
-    function claimAction(uint256 i) external {
+    function _open(uint256 i) private view returns (bool) {
+        return !orders[i].escrow.claimed() && !orders[i].escrow.refunded();
+    }
+
+    /// @dev Record whether a timed action succeeded exactly when its window says it must. Every party here accepts
+    /// ETH and every half is right, so the window and the order's state are the only reasons left to refuse.
+    function _expect(bool expected, bool succeeded) private {
+        if (expected != succeeded) windowsExact = false;
+    }
+
+    function markReadyAction(uint256 i, uint8 time) external {
         i = i % orders.length;
-        VM.warp(readyBy + 1);
-        try orders[i].escrow.claim(halfClaimer) {} catch {}
+        _warp(time);
+        bool expected = _open(i) && !orders[i].escrow.ready() && block.timestamp < readyBy;
+        bool succeeded;
+        try orders[i].escrow.markReady() {
+            succeeded = true;
+        } catch {}
+        _expect(expected, succeeded);
+    }
+
+    function claimAction(uint256 i, uint8 time) external {
+        i = i % orders.length;
+        _warp(time);
+        bool expected = _open(i) && (orders[i].escrow.ready() || block.timestamp >= readyBy) && block.timestamp < t1;
+        bool succeeded;
+        try orders[i].escrow.claim(halfClaimer) {
+            succeeded = true;
+        } catch {}
+        _expect(expected, succeeded);
         if (orders[i].escrow.claimed()) orders[i].claimed = true;
     }
 
-    function refundAction(uint256 i) external {
+    function refundAction(uint256 i, uint8 time) external {
         i = i % orders.length;
-        VM.warp(t1 + 1);
-        try orders[i].escrow.refund(halfLocker) {} catch {}
+        _warp(time);
+        bool expected = _open(i) && (block.timestamp >= t1 || (!orders[i].escrow.ready() && block.timestamp < readyBy));
+        bool succeeded;
+        try orders[i].escrow.refund(halfLocker) {
+            succeeded = true;
+        } catch {}
+        _expect(expected, succeeded);
     }
 
-    function declineAction(uint256 i) external {
+    function declineAction(uint256 i, uint8 time) external {
         i = i % orders.length;
-        VM.warp(readyBy - 1);
+        _warp(time);
+        bool expected = _open(i) && !orders[i].escrow.ready();
+        bool succeeded;
         VM.prank(provider);
-        try orders[i].escrow.decline() {} catch {}
+        try orders[i].escrow.decline() {
+            succeeded = true;
+        } catch {}
+        _expect(expected, succeeded);
     }
 
+    /// @dev The recipient withdraws its own credit; the re-entrant one calls `withdraw` itself and re-enters it.
     function withdrawAction(uint256 i) external {
         i = i % orders.length;
         address recipient = orders[i].quote.feeRecipient;
-        uint256 before = vault.balanceOf(recipient);
-        VM.prank(recipient);
-        try vault.withdraw() {} catch {}
-        uint256 afterBalance = vault.balanceOf(recipient);
-        if (before > afterBalance) withdrawn[recipient] += before - afterBalance;
+        if (recipient == address(reentrantRecipient)) {
+            try reentrantRecipient.pull() {} catch {}
+        } else {
+            VM.prank(recipient);
+            try vault.withdraw() {} catch {}
+        }
     }
 
     // PROPERTIES
+
+    /// @notice Every mark, claim, refund and decline succeeded exactly when the order's state and the clock allowed it.
+    function property_windows_are_exact() public view returns (bool) {
+        return windowsExact;
+    }
 
     function property_outcomes_are_exclusive() public view returns (bool) {
         for (uint256 i = 0; i < orders.length; i++) {
@@ -249,7 +301,9 @@ contract MultiOrderFuzzHarness {
             for (uint256 j = 0; j < orders.length; j++) {
                 if (orders[j].claimed && orders[j].quote.feeRecipient == recipient) expected += orders[j].quote.fee;
             }
-            if (vault.balanceOf(recipient) + withdrawn[recipient] != expected) return false;
+            // What the recipient really holds: its remaining credit plus the ETH it received. A recipient that
+            // re-enters `withdraw` and takes another's fee shows up here, not only in the vault's solvency.
+            if (vault.balanceOf(recipient) + recipient.balance != expected) return false;
         }
         return true;
     }
@@ -264,6 +318,10 @@ contract MultiOrderFuzzHarness {
     }
 
     // Echidna reads the `echidna_` prefix; Medusa reads `property_`. They are aliases of one body.
+    function echidna_windows_are_exact() external view returns (bool) {
+        return property_windows_are_exact();
+    }
+
     function echidna_outcomes_are_exclusive() external view returns (bool) {
         return property_outcomes_are_exclusive();
     }
