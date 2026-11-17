@@ -51,7 +51,7 @@ node tools/check-deploy-manifest.mjs --teeth
 node tools/evm-network.mjs check
 ```
 
-The CI run for the same commit must also be green, including Slither, Aderyn and the bounded Echidna/Medusa
+The CI run for the same commit must also be green, including Slither, Semgrep, Solhint and the bounded Echidna/Medusa
 campaign. If a gate is red, stop: the manual pass would be reading an unknown tree.
 
 Say what each tool actually read. A green Slither job does not mean the fuzz harness was analysed; a green
