@@ -2,18 +2,19 @@
 //
 // The analyzers already write machine-readable reports, and those reports are uploaded as artifacts. An artifact is
 // not enough during review: a red run has to say which detector fired and where, without downloading a file or
-// rerunning the analyzer locally. This script prints that list. It does not decide the gate - Slither does that
-// through the action's `fail-on`, and Aderyn through the exit code below.
+// rerunning the analyzer locally. This script prints that list. It does not replace the analyzer's own parser:
+// Slither decides through the action's `fail-on`, Semgrep and Solhint through the exit code below.
 //
 // Usage:
-//   node tools/security-report.mjs aderyn aderyn-report.json
+//   node tools/security-report.mjs semgrep semgrep-report.json
+//   node tools/security-report.mjs solhint solhint-report.json
 //   node tools/security-report.mjs slither slither.sarif
 import { existsSync, readFileSync } from "node:fs";
 
 const [format, file] = process.argv.slice(2);
 
 if (!format || !file) {
-  console.error("usage: node tools/security-report.mjs <aderyn|slither> <report>");
+  console.error("usage: node tools/security-report.mjs <semgrep|solhint|slither> <report>");
   process.exit(2);
 }
 if (!existsSync(file)) {
@@ -23,29 +24,42 @@ if (!existsSync(file)) {
 
 const report = JSON.parse(readFileSync(file, "utf8"));
 
-function printAderyn() {
-  const high = Array.isArray(report?.high_issues?.issues) ? report.high_issues.issues : [];
-  const low = Array.isArray(report?.low_issues?.issues) ? report.low_issues.issues : [];
-  const highCount = Number(report?.issue_count?.high ?? high.length);
-  const lowCount = Number(report?.issue_count?.low ?? low.length);
+function printSemgrep() {
+  const results = Array.isArray(report?.results) ? report.results : [];
+  const errors = Array.isArray(report?.errors) ? report.errors : [];
+  const counts = { high: 0, medium: 0, low: 0 };
 
-  console.log(`Aderyn: ${highCount} high, ${lowCount} low`);
-  for (const issue of high) {
-    console.log(`[high] ${issue.detector_name}: ${issue.title}`);
-    for (const instance of issue.instances || []) {
-      console.log(`       ${instance.contract_path}:${instance.line_no}`);
-    }
-  }
-  for (const issue of low) {
-    console.log(`[low]  ${issue.detector_name}: ${issue.title}`);
-    for (const instance of issue.instances || []) {
-      console.log(`       ${instance.contract_path}:${instance.line_no}`);
-    }
+  for (const result of results) {
+    const raw = String(result?.extra?.severity || "INFO").toUpperCase();
+    const severity = raw === "ERROR" ? "high" : raw === "WARNING" ? "medium" : "low";
+    counts[severity] += 1;
+    const message = String(result?.extra?.message || "").replace(/\s+/g, " ").trim();
+    console.log(`[${severity}] ${result?.check_id || "unknown"}: ${message}`);
+    console.log(`       ${result?.path || "(unknown file)"}:${result?.start?.line ?? "?"}`);
   }
 
-  // ADERYN 0.6 HAS TWO LEVELS: high and low. Low is the floor and stays visible; a high issue is the only thing above
-  // it, so it is the gate.
-  if (highCount > 0) process.exitCode = 1;
+  console.log(`Semgrep: ${counts.high} high, ${counts.medium} medium, ${counts.low} low`);
+  if (results.length === 0 && errors.length === 0) console.log("Semgrep: no findings");
+  for (const error of errors) {
+    console.log(`[error] Semgrep could not read the tree: ${String(error?.message || error).slice(0, 300)}`);
+  }
+  // A parser failure is not a clean report; neither is an ERROR-severity finding.
+  if (errors.length > 0 || counts.high > 0) process.exitCode = 1;
+}
+
+function printSolhint() {
+  const messages = Array.isArray(report) ? report.filter((m) => m && m.ruleId) : [];
+  const errors = messages.filter((m) => String(m.severity || "").toLowerCase() === "error");
+  const warnings = messages.filter((m) => String(m.severity || "").toLowerCase() === "warning");
+
+  console.log(`Solhint: ${errors.length} errors, ${warnings.length} warnings`);
+  for (const message of [...errors, ...warnings]) {
+    const level = String(message.severity || "").toLowerCase();
+    console.log(`[${level}] ${message.ruleId}: ${message.message}`);
+    console.log(`       ${message.filePath || "(unknown file)"}:${message.line ?? "?"}:${message.column ?? "?"}`);
+  }
+  if (messages.length === 0) console.log("Solhint: no findings");
+  if (errors.length > 0) process.exitCode = 1;
 }
 
 function severityOf(result, rule) {
@@ -94,7 +108,8 @@ function printSlither() {
   if (printed === 0) console.log("Slither: no findings");
 }
 
-if (format === "aderyn") printAderyn();
+if (format === "semgrep") printSemgrep();
+else if (format === "solhint") printSolhint();
 else if (format === "slither") printSlither();
 else {
   console.error(`unknown report format: ${format}`);
