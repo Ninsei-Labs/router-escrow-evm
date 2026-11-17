@@ -378,7 +378,7 @@ jobs:
       # moves. `DEPLOY_PR_TOKEN` matters here: PRs created with `github.token` do not trigger their own checks.
       - name: Open the address pull request
         if: github.event_name == 'release' && needs.prepare.outputs.broadcast == 'true'
-        uses: peter-evans/create-pull-request@5f6978faf089d4d20b00c7766989d076bb2fc7f1 # v8
+        uses: peter-evans/create-pull-request@3ffccacd46053766916f087ce41d627c0b8cf2d1 # v8
         with:
           token: ${{ secrets.DEPLOY_PR_TOKEN || github.token }}
           base: main
