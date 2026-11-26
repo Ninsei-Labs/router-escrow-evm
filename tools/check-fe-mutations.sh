@@ -53,3 +53,7 @@ mutate "refund ignores the ready mark" \
 mutate "sell payout drops the fee" \
   "store.amount - store.fee" \
   "store.amount"
+
+mutate "birth rejects the fee cap boundary" \
+  "if fee_bps > MAX_FEE_BPS {" \
+  "if fee_bps >= MAX_FEE_BPS {"

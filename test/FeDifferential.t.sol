@@ -17,6 +17,7 @@ interface Vm {
     function envOr(string calldata name, bool defaultValue) external view returns (bool);
     function skip(bool skipTest) external;
     function expectRevert(bytes4 selector) external;
+    function expectRevert(bytes calldata reason) external;
 
     struct Log {
         bytes32[] topics;
@@ -37,6 +38,17 @@ interface IOrder {
     error NothingToRescue();
     error NotClosed();
     error BadToken();
+    error BadSignature();
+    error BadTerms();
+    error BadCashier();
+    error BadRegistry();
+    error WrongProvider();
+    error QuoteExpired();
+    error BadChain();
+    error BadFee();
+    error CannotTellWhoPays();
+    error WrongAmount(uint256 expected, uint256 got);
+    error FeeTooHigh(uint256 bps);
 
     function funded() external view returns (bool);
     function ready() external view returns (bool);
@@ -96,6 +108,23 @@ contract DiffRegistry {
     }
 }
 
+/// @dev A registry whose staticcall succeeds but returns less than one word. Both escrows must treat the malformed
+/// answer as `BadRegistry`, not as a provider.
+contract ShortRegistry {
+    fallback() external {
+        assembly {
+            return(0, 16)
+        }
+    }
+}
+
+/// @dev A registry whose staticcall fails outright.
+contract RevertingRegistry {
+    fallback() external {
+        revert();
+    }
+}
+
 /// @dev The Fe constructor takes three tuples rather than 28 flat arguments: Fe's constructor ABI decoder has a
 /// 16-field tuple limit, and the contract must still receive the whole signed quote at birth.
 struct FeTermsA {
@@ -145,10 +174,34 @@ contract QuoteSigner {
         view
         returns (uint8 v, bytes32 r, bytes32 s)
     {
-        return VM.sign(
-            0x59c6995e998f97a5a0044966f0945389dc9e86dae88c7a8412f4603b6b78690d,
-            OrderQuote.digest(q, verifyingContract, block.chainid)
-        );
+        return signWith(q, verifyingContract, 0x59c6995e998f97a5a0044966f0945389dc9e86dae88c7a8412f4603b6b78690d);
+    }
+
+    function signWith(OrderQuote.Quote memory q, address verifyingContract, uint256 privateKey)
+        public
+        view
+        returns (uint8 v, bytes32 r, bytes32 s)
+    {
+        return VM.sign(privateKey, OrderQuote.digest(q, verifyingContract, block.chainid));
+    }
+}
+
+/// @dev `CREATE` returns zero on a constructor revert and leaves the revert data in the return-data buffer. This
+/// helper bubbles that data, so the Fe constructor's named refusal can be checked with the same selector as the
+/// Solidity factory's.
+contract FeDeployer {
+    function deploy(bytes memory initCode, bytes memory args, uint256 value) external payable returns (address addr) {
+        bytes memory code = bytes.concat(initCode, args);
+        assembly {
+            addr := create(value, add(code, 0x20), mload(code))
+        }
+        if (addr == address(0)) {
+            assembly {
+                let size := returndatasize()
+                returndatacopy(0, 0, size)
+                revert(0, size)
+            }
+        }
     }
 }
 
@@ -182,12 +235,14 @@ contract FeDifferentialTest {
     bytes32 private constant READY_TOPIC = keccak256("Ready(address)");
     bytes32 private constant HALF_TOPIC = keccak256("HalfRevealed(bytes32,bool)");
     bytes32 private constant DECLINED_TOPIC = keccak256("Declined(address)");
+    address private constant OTHER_PROVIDER = address(0xBAD);
 
     address private provider;
     DiffRegistry private registry;
     NinseiEscrowFactory private factory;
     NinseiFeeVault private solCashier;
     QuoteSigner private signer;
+    FeDeployer private deployer;
     address private feCashier;
     uint64 private readyBy;
     uint64 private t1;
@@ -206,6 +261,7 @@ contract FeDifferentialTest {
         factory = new NinseiEscrowFactory();
         solCashier = NinseiFeeVault(payable(factory.cashier()));
         signer = new QuoteSigner();
+        deployer = new FeDeployer();
         feCashier = _deployFe("NinseiFeeVaultFe.bin", "", 0);
         readyBy = uint64(block.timestamp + 1_000);
         t1 = uint64(block.timestamp + 2_000);
@@ -448,6 +504,131 @@ contract FeDifferentialTest {
         }
     }
 
+    function test_birth_matrix_matches() public {
+        OrderQuote.Quote memory q = _quote(address(solCashier), true);
+        uint256 value = AMOUNT + FEE;
+
+        _birthReverts(q, value, abi.encodeWithSelector(IOrder.BadSignature.selector), uint256(0xBAD));
+
+        registry.setProviderOf(provider, OTHER_PROVIDER);
+        _birthReverts(q, value, abi.encodeWithSelector(IOrder.WrongProvider.selector), PROVIDER_PK);
+        registry.setProviderOf(provider, provider);
+
+        OrderQuote.Quote memory expired = _quote(address(solCashier), true);
+        expired.validUntil = uint64(block.timestamp - 1);
+        _birthReverts(expired, value, abi.encodeWithSelector(IOrder.QuoteExpired.selector), PROVIDER_PK);
+
+        OrderQuote.Quote memory wrongChain = _quote(address(solCashier), true);
+        wrongChain.chainId = block.chainid + 1;
+        _birthReverts(wrongChain, value, abi.encodeWithSelector(IOrder.BadChain.selector), PROVIDER_PK);
+
+        OrderQuote.Quote memory noRegistry = _quote(address(solCashier), true);
+        noRegistry.registry = address(0);
+        _birthReverts(noRegistry, value, abi.encodeWithSelector(IOrder.BadRegistry.selector), PROVIDER_PK);
+
+        OrderQuote.Quote memory shortRegistry = _quote(address(solCashier), true);
+        shortRegistry.registry = address(new ShortRegistry());
+        _birthReverts(shortRegistry, value, abi.encodeWithSelector(IOrder.BadRegistry.selector), PROVIDER_PK);
+
+        OrderQuote.Quote memory revertingRegistry = _quote(address(solCashier), true);
+        revertingRegistry.registry = address(new RevertingRegistry());
+        _birthReverts(revertingRegistry, value, abi.encodeWithSelector(IOrder.BadRegistry.selector), PROVIDER_PK);
+
+        OrderQuote.Quote memory noCashier = _quote(address(0), true);
+        _birthReverts(noCashier, value, abi.encodeWithSelector(IOrder.BadCashier.selector), PROVIDER_PK);
+
+        OrderQuote.Quote memory wrongCashier = _quote(OTHER_PROVIDER, true);
+        _birthReverts(wrongCashier, value, abi.encodeWithSelector(IOrder.BadCashier.selector), PROVIDER_PK, false);
+
+        OrderQuote.Quote memory highFee = _quote(address(solCashier), true);
+        highFee.feeBps = 201;
+        highFee.fee = AMOUNT * 201 / 10_000;
+        _birthReverts(highFee, value, abi.encodeWithSelector(IOrder.FeeTooHigh.selector, uint256(201)), PROVIDER_PK);
+
+        OrderQuote.Quote memory badFee = _quote(address(solCashier), true);
+        badFee.fee = FEE + 1;
+        _birthReverts(badFee, value, abi.encodeWithSelector(IOrder.BadFee.selector), PROVIDER_PK);
+
+        OrderQuote.Quote memory lowFee = _quote(address(solCashier), true);
+        lowFee.fee = FEE - 1;
+        _birthReverts(lowFee, value, abi.encodeWithSelector(IOrder.BadFee.selector), PROVIDER_PK);
+
+        OrderQuote.Quote memory lateBirth = _quote(address(solCashier), true);
+        lateBirth.readyBy = uint64(block.timestamp);
+        _birthReverts(lateBirth, value, abi.encodeWithSelector(IOrder.BadTerms.selector), PROVIDER_PK);
+
+        OrderQuote.Quote memory noDirection = _quote(address(solCashier), true);
+        noDirection.claimer = USER;
+        _birthReverts(noDirection, value, abi.encodeWithSelector(IOrder.CannotTellWhoPays.selector), PROVIDER_PK);
+
+        OrderQuote.Quote memory wrongAmount = _quote(address(solCashier), true);
+        _birthReverts(
+            wrongAmount, value - 1, abi.encodeWithSelector(IOrder.WrongAmount.selector, value, value - 1), PROVIDER_PK
+        );
+        _birthReverts(
+            wrongAmount, value + 1, abi.encodeWithSelector(IOrder.WrongAmount.selector, value, value + 1), PROVIDER_PK
+        );
+
+        OrderQuote.Quote memory sell = _quote(address(solCashier), false);
+        _birthReverts(
+            sell, AMOUNT - 1, abi.encodeWithSelector(IOrder.WrongAmount.selector, AMOUNT, AMOUNT - 1), PROVIDER_PK
+        );
+    }
+
+    function test_birth_boundaries_match() public {
+        OrderQuote.Quote memory q = _quote(address(solCashier), true);
+        q.validUntil = uint64(block.timestamp);
+        IOrder sol = _openSolidityWith(q, true);
+        OrderQuote.Quote memory qFe = q;
+        qFe.cashier = feCashier;
+        _assertSameState(sol, _openFeWith(qFe));
+
+        q = _quote(address(solCashier), true);
+        q.feeBps = 200;
+        q.fee = AMOUNT * 200 / 10_000;
+        sol = _openSolidityWith(q, true);
+        qFe = q;
+        qFe.cashier = feCashier;
+        _assertSameState(sol, _openFeWith(qFe));
+    }
+
+    function _birthReverts(OrderQuote.Quote memory q, uint256 value, bytes memory expected, uint256 privateKey)
+        internal
+    {
+        _birthReverts(q, value, expected, privateKey, true);
+    }
+
+    function _birthReverts(
+        OrderQuote.Quote memory q,
+        uint256 value,
+        bytes memory expected,
+        uint256 privateKey,
+        bool mapCashier
+    ) internal {
+        (uint8 v, bytes32 r, bytes32 s) = signer.signWith(q, address(factory), privateKey);
+
+        VM.deal(q.locker, value);
+        VM.expectRevert(expected);
+        VM.prank(q.locker);
+        factory.createOrderAndFund{value: value}(q, r, s, v);
+
+        // The Fe escrow is not a factory clone: its quote names the test vault directly. Keep every mutated field,
+        // including a deliberately zero or wrong cashier, and re-sign the Fe quote with its own cashier.
+        address originalCashier = q.cashier;
+        OrderQuote.Quote memory qFe = q;
+        if (mapCashier && originalCashier != address(0)) {
+            qFe.cashier = feCashier;
+        }
+        (uint8 vFe, bytes32 rFe, bytes32 sFe) = signer.signWith(qFe, address(factory), privateKey);
+
+        VM.expectRevert(expected);
+        deployer.deploy{value: value}(_feInitCode(), _feArgs(qFe, vFe, rFe, sFe), value);
+
+        // Memory structs alias on assignment: changing `qFe.cashier` also changes `q.cashier`. Put the original
+        // back so the next case in the matrix starts from the value it was signed with.
+        q.cashier = originalCashier;
+    }
+
     function _open() internal returns (IOrder sol, IOrder fe) {
         return _open(true);
     }
@@ -458,9 +639,12 @@ contract FeDifferentialTest {
     }
 
     function _openSolidity(bool buy) internal returns (IOrder sol) {
-        OrderQuote.Quote memory q = _quote(address(solCashier), buy);
+        return _openSolidityWith(_quote(address(solCashier), buy), buy);
+    }
+
+    function _openSolidityWith(OrderQuote.Quote memory q, bool buy) internal returns (IOrder sol) {
         (uint8 v, bytes32 r, bytes32 s) = _sign(q);
-        uint256 deposit = buy ? AMOUNT + FEE : AMOUNT;
+        uint256 deposit = buy ? q.amount + q.fee : q.amount;
 
         if (buy) {
             VM.deal(LOCKER, deposit);
@@ -473,12 +657,19 @@ contract FeDifferentialTest {
     }
 
     function _openFe(bool buy) internal returns (IOrder fe) {
-        OrderQuote.Quote memory q = _quote(feCashier, buy);
+        return _openFeWith(_quote(feCashier, buy));
+    }
+
+    function _openFeWith(OrderQuote.Quote memory q) internal returns (IOrder fe) {
         (uint8 v, bytes32 r, bytes32 s) = _sign(q);
+        uint256 deposit = q.claimer == q.provider ? q.amount + q.fee : q.amount;
+        fe = IOrder(_deployFe("NinseiEscrowFe.bin", _feArgs(q, v, r, s), deposit));
+    }
+
+    function _feArgs(OrderQuote.Quote memory q, uint8 v, bytes32 r, bytes32 s) internal view returns (bytes memory) {
         FeBirth memory birth =
             FeBirth({sig_r: r, sig_s: s, sig_v: v, verifying_contract: address(factory), expected_cashier: feCashier});
-        uint256 deposit = buy ? AMOUNT + FEE : AMOUNT;
-        fe = IOrder(_deployFe("NinseiEscrowFe.bin", abi.encode(_termsA(q), _termsB(q), birth), deposit));
+        return abi.encode(_termsA(q), _termsB(q), birth);
     }
 
     function _sign(OrderQuote.Quote memory q) internal view returns (uint8, bytes32, bytes32) {
@@ -595,6 +786,10 @@ contract FeDifferentialTest {
         q.commitHalfLocker = COMMIT_LOCKER;
         q.edPointLocker = PT_LOCKER;
         q.edViewPointLocker = PT_VIEW_LOCKER;
+    }
+
+    function _feInitCode() internal view returns (bytes memory) {
+        return VM.parseBytes(VM.readFile("fe/out/NinseiEscrowFe.bin"));
     }
 
     function _deployFe(string memory artifact, bytes memory args, uint256 value) internal returns (address addr) {
