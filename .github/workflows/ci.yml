@@ -15,6 +15,33 @@ permissions:
   contents: read
 
 jobs:
+  fe-differential:
+    name: Fe differential
+    if: github.event_name != 'pull_request' || github.event.pull_request.draft == false
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+
+      - name: Install Foundry v1.10.0
+        uses: foundry-rs/foundry-toolchain@dba66c27052e63476d886f22216e119ba7e615bf # v1
+        with:
+          version: v1.10.0
+
+      # Fe 26.7.0 is the compiler line the model was written against. The binary is pinned by SHA-256, not only by
+      # the release tag: the tag is mutable, the checksum is not.
+      - name: Install Fe 26.7.0
+        run: |
+          set -eu
+          curl -fsSL -o fe_linux_amd64 https://github.com/argotorg/fe/releases/download/v26.7.0/fe_linux_amd64
+          echo "4ef2b818e260f0ba0b0af4bd78468dda589dc4949503fffaef25d8188e5107d5  fe_linux_amd64" | sha256sum -c -
+          sudo install -m 0755 fe_linux_amd64 /usr/local/bin/fe
+          fe --version
+
+      - name: Fe differential check
+        run: tools/check-fe-differential.sh
+
   contracts:
     name: Contracts
     if: github.event_name != 'pull_request' || github.event.pull_request.draft == false

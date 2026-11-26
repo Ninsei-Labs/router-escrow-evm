@@ -1,0 +1,996 @@
+use std::abi::Bytes32
+use std::evm::{Address, Call, Ctx, Log, StorageMap, Wei, revert_error, wei}
+
+// ============================================================================
+// OrderQuote: the signed set and its EIP-712 digest.
+// ============================================================================
+
+pub struct Quote {
+    provider: Address,
+    quote_key: Address,
+    registry: Address,
+    cashier: Address,
+    locker: Address,
+    claimer: Address,
+    amount: u256,
+    ready_by: u64,
+    t1: u64,
+    salt: Bytes32,
+    commit_half_claimer: Bytes32,
+    ed_point_claimer: Bytes32,
+    chain_id: u256,
+    fee_bps: u16,
+    fee: u256,
+    fee_recipient: Address,
+    valid_until: u64,
+    nonce: u256,
+    xmr_amount: u256,
+    claim_tip: u256,
+    commit_half_locker: Bytes32,
+    ed_point_locker: Bytes32,
+    ed_view_point_locker: Bytes32,
+}
+
+impl Copy for Quote {}
+
+const DOMAIN_NAME_HASH: u256 = core::keccak("NinseiEscrowFactory")
+const DOMAIN_VERSION_HASH: u256 = core::keccak("1")
+const ORDER_QUOTE_TYPEHASH: u256 = core::keccak(
+    "OrderQuote(address provider,address quoteKey,address registry,address cashier,address locker,address claimer,uint256 amount,uint64 readyBy,uint64 t1,bytes32 salt,bytes32 commitHalfClaimer,bytes32 edPointClaimer,uint256 chainId,uint256 feeBps,uint256 fee,address feeRecipient,uint64 validUntil,uint256 nonce,uint256 xmrAmount,uint256 claimTip,bytes32 commitHalfLocker,bytes32 edPointLocker,bytes32 edViewPointLocker)",
+)
+
+fn quote_digest(q: Quote, verifying_contract: Address, chain_id: u256) -> u256 {
+    let domain = std::evm::eip712::domain_separator(
+        name_hash: DOMAIN_NAME_HASH,
+        version_hash: DOMAIN_VERSION_HASH,
+        chain_id: chain_id,
+        verifying_contract: verifying_contract,
+    )
+    let body = std::evm::crypto::keccak_words(
+        [
+            ORDER_QUOTE_TYPEHASH,
+            q.provider.word(),
+            q.quote_key.word(),
+            q.registry.word(),
+            q.cashier.word(),
+            q.locker.word(),
+            q.claimer.word(),
+            q.amount,
+            q.ready_by as u256,
+            q.t1 as u256,
+            q.salt.word(),
+            q.commit_half_claimer.word(),
+            q.ed_point_claimer.word(),
+            q.chain_id,
+            q.fee_bps as u256,
+            q.fee,
+            q.fee_recipient.word(),
+            q.valid_until as u256,
+            q.nonce,
+            q.xmr_amount,
+            q.claim_tip,
+            q.commit_half_locker.word(),
+            q.ed_point_locker.word(),
+            q.ed_view_point_locker.word(),
+        ],
+    )
+    std::evm::eip712::digest(domain_separator: domain, struct_hash: body)
+}
+
+fn quote_recover(
+    q: Quote,
+    verifying_contract: Address,
+    chain_id: u256,
+    r: Bytes32,
+    s: Bytes32,
+    v: u8,
+) -> Address {
+    let sig = std::evm::signature::EcdsaSig { v: v as u256, r: r.word(), s: s.word() }
+    match sig.recover(digest: quote_digest(q, verifying_contract, chain_id)) {
+        Option::Some(signer) => signer,
+        Option::None => Address::zero(),
+    }
+}
+
+// ============================================================================
+// FeeVault
+// ============================================================================
+
+msg VaultMsg {
+    #[selector = sol("balanceOf(address)")]
+    BalanceOf { recipient: Address } -> u256,
+    #[selector = sol("depositFor(address)")]
+    DepositFor { recipient: Address },
+    #[selector = sol("withdraw()")]
+    Withdraw,
+}
+
+struct VaultStore { balances: StorageMap<Address, u256> }
+
+#[event]
+struct Credited {
+    #[indexed]
+    recipient: Address,
+    amount: u256,
+}
+
+#[event]
+struct Withdrawn {
+    #[indexed]
+    recipient: Address,
+    amount: u256,
+}
+
+#[error]
+struct ZeroRecipient {}
+
+#[error]
+struct NothingToWithdraw {}
+
+#[error]
+struct TransferFailed {}
+
+pub contract NinseiFeeVaultFe {
+    mut store: VaultStore,
+
+    init() {}
+
+    recv VaultMsg {
+        BalanceOf { recipient } -> u256 uses store {
+            store.balances.get(key: recipient)
+        }
+
+        #[payable]
+        DepositFor { recipient } uses (mut store, ctx: Ctx, log: mut Log) {
+            if recipient == Address::zero() {
+                revert_error(ZeroRecipient {})
+            }
+            let amount = ctx.value().as_wei()
+            store.balances.set(
+                    key: recipient,
+                    value: store.balances.get(key: recipient) + amount,
+                )
+            log.emit(Credited { recipient, amount })
+        }
+
+        Withdraw uses (mut store, ctx: Ctx, log: mut Log, call: mut Call) {
+            let amount = store.balances.get(key: ctx.caller())
+            if amount == 0 {
+                revert_error(NothingToWithdraw {})
+            }
+            store.balances.set(key: ctx.caller(), value: 0)
+            let outcome = call.send_value(addr: ctx.caller(), gas: ctx.gas(), value: wei(amount))
+            if !outcome.success() {
+                revert_error(TransferFailed {})
+            }
+            log.emit(Withdrawn { recipient: ctx.caller(), amount })
+        }
+    }
+}
+
+// ============================================================================
+// Escrow: standalone, test-only model. There is deliberately no clone guard,
+// no factory and no registry implementation here: the differential harness
+// supplies the same registry and cashier addresses as the Solidity order.
+// ============================================================================
+
+const MAX_FEE_BPS: u16 = 200
+const BPS_DENOMINATOR: u256 = 10000
+const SECP_GX: u256 = 0x79BE667EF9DCBBAC55A06295CE870B07029BFCDB2DCE28D959F2815B16F81798
+const SECP_N: u256 = 0xFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFEBAAEDCE6AF48A03BBFD25E8CD0364141
+const ADDRESS_MASK: u256 = 0xffffffffffffffffffffffffffffffffffffffff
+
+#[error]
+struct BadHalf {}
+
+#[error]
+struct BadTerms {}
+
+#[error]
+struct BadSignature {}
+
+#[error]
+struct BadCashier {}
+
+#[error]
+struct BadRegistry {}
+
+#[error]
+struct WrongProvider {}
+
+#[error]
+struct QuoteExpired {}
+
+#[error]
+struct BadChain {}
+
+#[error]
+struct BadFee {}
+
+#[error]
+struct CannotTellWhoPays {}
+
+#[error]
+struct NotLocker {}
+
+#[error]
+struct NotClaimer {}
+
+#[error]
+struct AlreadyReady {}
+
+#[error]
+struct NotReady {}
+
+#[error]
+struct ReadyWindowClosed {}
+
+#[error]
+struct ClaimWindowClosed {}
+
+#[error]
+struct TooEarly {}
+
+#[error]
+struct AlreadyClosed {}
+
+#[error]
+struct NotClosed {}
+
+#[error]
+struct WrongAmount { expected: u256, got: u256 }
+
+#[error]
+struct NotFunded {}
+
+#[error]
+struct NothingToRescue {}
+
+#[error]
+struct BadToken {}
+
+#[error]
+struct FeeTooHigh { bps: u256 }
+
+#[error]
+struct AlreadyInitialized {}
+
+#[event]
+struct HalfRevealed { half: Bytes32, by_claimer: bool }
+
+#[event]
+struct OrderTerms {
+    #[indexed]
+    escrow: Address,
+    #[indexed]
+    locker: Address,
+    #[indexed]
+    claimer: Address,
+    commit_half_locker: Bytes32,
+    commit_half_claimer: Bytes32,
+    ed_point_locker: Bytes32,
+    ed_point_claimer: Bytes32,
+    ed_view_point_locker: Bytes32,
+    amount: u256,
+    ready_by: u64,
+    t1: u64,
+    registry: Address,
+    provider: Address,
+    quote_key: Address,
+    fee_bps: u16,
+    fee: u256,
+    fee_recipient: Address,
+    claim_tip: u256,
+}
+
+#[event]
+struct Ready {
+    #[indexed]
+    by: Address,
+}
+
+#[event]
+struct Declined {
+    #[indexed]
+    claimer: Address,
+}
+
+#[event]
+struct StrayRescued {
+    #[indexed]
+    token: Address,
+    #[indexed]
+    to: Address,
+    amount: u256,
+}
+
+msg RegistryMsg {
+    #[selector = sol("providerOf(address)")]
+    ProviderOf { key: Address } -> Address,
+}
+
+msg TokenMsg {
+    #[selector = sol("balanceOf(address)")]
+    BalanceOf { account: Address } -> u256,
+    #[selector = sol("transfer(address,uint256)")]
+    Transfer { to: Address, amount: u256 } -> bool,
+}
+
+struct EscrowStore {
+    provider: Address,
+    quote_key: Address,
+    registry: Address,
+    cashier: Address,
+    locker: Address,
+    claimer: Address,
+    amount: u256,
+    ready_by: u64,
+    t1: u64,
+    salt: Bytes32,
+    commit_half_claimer: Bytes32,
+    ed_point_claimer: Bytes32,
+    chain_id: u256,
+    fee_bps: u16,
+    fee: u256,
+    fee_recipient: Address,
+    valid_until: u64,
+    nonce: u256,
+    xmr_amount: u256,
+    claim_tip: u256,
+    commit_half_locker: Bytes32,
+    ed_point_locker: Bytes32,
+    ed_view_point_locker: Bytes32,
+    funded: bool,
+    ready: bool,
+    claimed: bool,
+    refunded: bool,
+    revealed_half: Bytes32,
+    revealed_by_claimer: bool,
+}
+
+msg EscrowMsg {
+    #[selector = sol("funded()")]
+    Funded -> bool,
+    #[selector = sol("ready()")]
+    ReadyFlag -> bool,
+    #[selector = sol("claimed()")]
+    Claimed -> bool,
+    #[selector = sol("refunded()")]
+    Refunded -> bool,
+    #[selector = sol("revealedHalf()")]
+    RevealedHalf -> Bytes32,
+    #[selector = sol("revealedByClaimer()")]
+    RevealedByClaimer -> bool,
+    #[selector = sol("locker()")]
+    Locker -> Address,
+    #[selector = sol("claimer()")]
+    Claimer -> Address,
+    #[selector = sol("commitHalfLocker()")]
+    CommitHalfLocker -> Bytes32,
+    #[selector = sol("commitHalfClaimer()")]
+    CommitHalfClaimer -> Bytes32,
+    #[selector = sol("edPointLocker()")]
+    EdPointLocker -> Bytes32,
+    #[selector = sol("edPointClaimer()")]
+    EdPointClaimer -> Bytes32,
+    #[selector = sol("edViewPointLocker()")]
+    EdViewPointLocker -> Bytes32,
+    #[selector = sol("amount()")]
+    Amount -> u256,
+    #[selector = sol("readyBy()")]
+    ReadyBy -> u64,
+    #[selector = sol("t1()")]
+    T1 -> u64,
+    #[selector = sol("registry()")]
+    Registry -> Address,
+    #[selector = sol("provider()")]
+    Provider -> Address,
+    #[selector = sol("quoteKey()")]
+    QuoteKey -> Address,
+    #[selector = sol("validUntil()")]
+    ValidUntil -> u64,
+    #[selector = sol("nonce()")]
+    Nonce -> u256,
+    #[selector = sol("feeBps()")]
+    FeeBps -> u16,
+    #[selector = sol("feeRecipient()")]
+    FeeRecipient -> Address,
+    #[selector = sol("fee()")]
+    Fee -> u256,
+    #[selector = sol("claimTip()")]
+    ClaimTip -> u256,
+    #[selector = sol("feeOnTop()")]
+    FeeOnTop -> bool,
+    #[selector = sol("cashier()")]
+    Cashier -> Address,
+    #[selector = sol("MAX_FEE_BPS()")]
+    MaxFeeBps -> u16,
+    #[selector = sol("providerFeeBps()")]
+    ProviderFeeBps -> u16,
+    #[selector = sol("providerFeeRecipient()")]
+    ProviderFeeRecipient -> Address,
+    #[selector = sol("termsHash()")]
+    TermsHash -> Bytes32,
+    #[selector = sol("status()")]
+    Status -> (bool, bool, bool, u256),
+    #[selector = sol("markReady()")]
+    MarkReady,
+    #[selector = sol("claim(bytes32)")]
+    Claim { half_claimer: Bytes32 },
+    #[selector = sol("refund(bytes32)")]
+    Refund { half_locker: Bytes32 },
+    #[selector = sol("decline()")]
+    Decline,
+    #[selector = sol("rescueStrayEth()")]
+    RescueStrayEth,
+    #[selector = sol("rescueToken(address)")]
+    RescueToken { token: Address },
+}
+
+fn half_matches(half: Bytes32, commit: Bytes32) -> bool {
+    if half.val >= SECP_N {
+        revert_error(BadHalf {})
+    }
+    let recovered = std::evm::crypto::ecrecover_raw(
+        hash: 0,
+        v: 27,
+        r: SECP_GX,
+        s: std::evm::crypto::mulmod(half.val, SECP_GX, SECP_N),
+    )
+    match recovered {
+        Result::Ok(Option::Some(word)) => (commit.val & ADDRESS_MASK) == (word & ADDRESS_MASK),
+        _ => false,
+    }
+}
+
+#[abi]
+pub struct TermsA {
+    provider: Address,
+    quote_key: Address,
+    registry: Address,
+    cashier: Address,
+    locker: Address,
+    claimer: Address,
+    amount: u256,
+    ready_by: u64,
+    t1: u64,
+    salt: Bytes32,
+    commit_half_claimer: Bytes32,
+    ed_point_claimer: Bytes32,
+    chain_id: u256,
+    fee_bps: u16,
+    fee: u256,
+}
+impl Copy for TermsA {}
+
+#[abi]
+pub struct TermsB {
+    fee_recipient: Address,
+    valid_until: u64,
+    nonce: u256,
+    xmr_amount: u256,
+    claim_tip: u256,
+    commit_half_locker: Bytes32,
+    ed_point_locker: Bytes32,
+    ed_view_point_locker: Bytes32,
+}
+impl Copy for TermsB {}
+
+#[abi]
+pub struct Birth {
+    sig_r: Bytes32,
+    sig_s: Bytes32,
+    sig_v: u8,
+    verifying_contract: Address,
+    expected_cashier: Address,
+}
+impl Copy for Birth {}
+
+pub contract NinseiEscrowFe {
+    mut store: EscrowStore,
+
+    #[payable]
+    init(a: TermsA, b: TermsB, birth: Birth)
+    uses (mut store, ctx: Ctx, call: mut Call, log: mut Log)
+    {
+        let provider = a.provider
+        let quote_key = a.quote_key
+        let registry = a.registry
+        let cashier = a.cashier
+        let locker = a.locker
+        let claimer = a.claimer
+        let amount = a.amount
+        let ready_by = a.ready_by
+        let t1 = a.t1
+        let salt = a.salt
+        let commit_half_claimer = a.commit_half_claimer
+        let ed_point_claimer = a.ed_point_claimer
+        let chain_id = a.chain_id
+        let fee_bps = a.fee_bps
+        let fee = a.fee
+        let fee_recipient = b.fee_recipient
+        let valid_until = b.valid_until
+        let nonce = b.nonce
+        let xmr_amount = b.xmr_amount
+        let claim_tip = b.claim_tip
+        let commit_half_locker = b.commit_half_locker
+        let ed_point_locker = b.ed_point_locker
+        let ed_view_point_locker = b.ed_view_point_locker
+        let sig_r = birth.sig_r
+        let sig_s = birth.sig_s
+        let sig_v = birth.sig_v
+        let verifying_contract = birth.verifying_contract
+        let expected_cashier = birth.expected_cashier
+        let q = Quote {
+            provider,
+            quote_key,
+            registry,
+            cashier,
+            locker,
+            claimer,
+            amount,
+            ready_by,
+            t1,
+            salt,
+            commit_half_claimer,
+            ed_point_claimer,
+            chain_id,
+            fee_bps,
+            fee,
+            fee_recipient,
+            valid_until,
+            nonce,
+            xmr_amount,
+            claim_tip,
+            commit_half_locker,
+            ed_point_locker,
+            ed_view_point_locker,
+        }
+        let signer = quote_recover(
+            q,
+            verifying_contract: verifying_contract,
+            chain_id: ctx.chainid(),
+            r: sig_r,
+            s: sig_s,
+            v: sig_v,
+        )
+        if signer == Address::zero() || signer != quote_key {
+            revert_error(BadSignature {})
+        }
+        if registry == Address::zero() {
+            revert_error(BadRegistry {})
+        }
+        let registry_answer = call
+            .try_static(
+                addr: registry,
+                gas: ctx.gas(),
+                message: RegistryMsg::ProviderOf { key: quote_key },
+            )
+        if !registry_answer.success() || registry_answer.returndata_len() != 32 {
+            revert_error(BadRegistry {})
+        }
+        let registered: Address = registry_answer.decode()
+        if registered != provider {
+            revert_error(WrongProvider {})
+        }
+        let now = ctx.timestamp().as_seconds()
+        if valid_until == 0 || (valid_until as u256) < now {
+            revert_error(QuoteExpired {})
+        }
+        if chain_id != ctx.chainid() {
+            revert_error(BadChain {})
+        }
+        if cashier == Address::zero() || cashier != expected_cashier {
+            revert_error(BadCashier {})
+        }
+        if locker == Address::zero() || claimer == Address::zero() || claimer == locker {
+            revert_error(BadTerms {})
+        }
+        if commit_half_claimer.word() == 0 || ed_point_claimer.word() == 0 {
+            revert_error(BadTerms {})
+        }
+        if commit_half_locker.word() == 0
+            || ed_point_locker.word() == 0
+            || ed_view_point_locker.word() == 0 {
+            revert_error(BadTerms {})
+        }
+        if (commit_half_claimer.val & ADDRESS_MASK) == 0
+            || (commit_half_locker.val & ADDRESS_MASK) == 0 {
+            revert_error(BadTerms {})
+        }
+        if amount == 0 || ready_by == 0 || t1 <= ready_by || (ready_by as u256) <= now {
+            revert_error(BadTerms {})
+        }
+        if fee_bps > MAX_FEE_BPS {
+            revert_error(FeeTooHigh { bps: fee_bps as u256 })
+        }
+        if fee != amount * (fee_bps as u256) / BPS_DENOMINATOR {
+            revert_error(BadFee {})
+        }
+        if fee_bps != 0 && fee_recipient == Address::zero() {
+            revert_error(BadFee {})
+        }
+        let payout_at_birth = if claimer == provider {
+            amount
+        } else {
+            amount - fee
+        }
+        if claim_tip > payout_at_birth {
+            revert_error(BadTerms {})
+        }
+        let provider_takes_eth = claimer == provider
+        let provider_gives_eth = locker == provider
+        if provider_takes_eth == provider_gives_eth {
+            revert_error(CannotTellWhoPays {})
+        }
+        log.emit(
+            OrderTerms {
+                escrow: ctx.address(),
+                locker,
+                claimer,
+                commit_half_locker,
+                commit_half_claimer,
+                ed_point_locker,
+                ed_point_claimer,
+                ed_view_point_locker,
+                amount,
+                ready_by,
+                t1,
+                registry,
+                provider,
+                quote_key,
+                fee_bps,
+                fee,
+                fee_recipient,
+                claim_tip,
+            },
+        )
+        let required = if provider_takes_eth {
+            amount + fee
+        } else {
+            amount
+        }
+        if ctx.value().as_wei() != required {
+            revert_error(
+                WrongAmount { expected: required, got: ctx.value().as_wei() },
+            )
+        }
+        store = EscrowStore {
+            provider,
+            quote_key,
+            registry,
+            cashier,
+            locker,
+            claimer,
+            amount,
+            ready_by,
+            t1,
+            salt,
+            commit_half_claimer,
+            ed_point_claimer,
+            chain_id,
+            fee_bps,
+            fee,
+            fee_recipient,
+            valid_until,
+            nonce,
+            xmr_amount,
+            claim_tip,
+            commit_half_locker,
+            ed_point_locker,
+            ed_view_point_locker,
+            funded: true,
+            ready: false,
+            claimed: false,
+            refunded: false,
+            revealed_half: Bytes32 { val: 0 },
+            revealed_by_claimer: false,
+        }
+        log.emit(Ready { by: Address::zero() })
+    }
+
+    recv EscrowMsg {
+        Funded -> bool uses store {
+            store.funded
+        }
+        ReadyFlag -> bool uses store {
+            store.ready
+        }
+        Claimed -> bool uses store {
+            store.claimed
+        }
+        Refunded -> bool uses store {
+            store.refunded
+        }
+        RevealedHalf -> Bytes32 uses store {
+            store.revealed_half
+        }
+        RevealedByClaimer -> bool uses store {
+            store.revealed_by_claimer
+        }
+        Locker -> Address uses store {
+            store.locker
+        }
+        Claimer -> Address uses store {
+            store.claimer
+        }
+        CommitHalfLocker -> Bytes32 uses store {
+            store.commit_half_locker
+        }
+        CommitHalfClaimer -> Bytes32 uses store {
+            store.commit_half_claimer
+        }
+        EdPointLocker -> Bytes32 uses store {
+            store.ed_point_locker
+        }
+        EdPointClaimer -> Bytes32 uses store {
+            store.ed_point_claimer
+        }
+        EdViewPointLocker -> Bytes32 uses store {
+            store.ed_view_point_locker
+        }
+        Amount -> u256 uses store {
+            store.amount
+        }
+        ReadyBy -> u64 uses store {
+            store.ready_by
+        }
+        T1 -> u64 uses store {
+            store.t1
+        }
+        Registry -> Address uses store {
+            store.registry
+        }
+        Provider -> Address uses store {
+            store.provider
+        }
+        QuoteKey -> Address uses store {
+            store.quote_key
+        }
+        ValidUntil -> u64 uses store {
+            store.valid_until
+        }
+        Nonce -> u256 uses store {
+            store.nonce
+        }
+        FeeBps -> u16 uses store {
+            store.fee_bps
+        }
+        FeeRecipient -> Address uses store {
+            store.fee_recipient
+        }
+        Fee -> u256 uses store {
+            store.fee
+        }
+        ClaimTip -> u256 uses store {
+            store.claim_tip
+        }
+        FeeOnTop -> bool uses store {
+            store.claimer == store.provider
+        }
+        Cashier -> Address uses store {
+            store.cashier
+        }
+        MaxFeeBps -> u16 {
+            MAX_FEE_BPS
+        }
+        ProviderFeeBps -> u16 uses store {
+            store.fee_bps
+        }
+        ProviderFeeRecipient -> Address uses store {
+            store.fee_recipient
+        }
+
+        TermsHash -> Bytes32 uses (store, ctx: Ctx) {
+            let h = std::evm::crypto::keccak_words(
+                [
+                    store.locker.word(),
+                    store.claimer.word(),
+                    store.commit_half_locker.word(),
+                    store.commit_half_claimer.word(),
+                    store.ed_point_locker.word(),
+                    store.ed_point_claimer.word(),
+                    store.ed_view_point_locker.word(),
+                    store.amount,
+                    store.ready_by as u256,
+                    store.t1 as u256,
+                    ctx.address().word(),
+                    ctx.chainid(),
+                    store.registry.word(),
+                    store.cashier.word(),
+                    store.fee_bps as u256,
+                    store.fee,
+                    store.fee_recipient.word(),
+                    store.claim_tip,
+                ],
+            )
+            Bytes32 { val: h }
+        }
+
+        Status -> (bool, bool, bool, u256) uses (store, ctx: Ctx) {
+            (store.funded, store.claimed, store.refunded, ctx.selfbalance().as_wei())
+        }
+
+        MarkReady uses (mut store, ctx: Ctx, log: mut Log) {
+            if ctx.caller() != store.locker {
+                revert_error(NotLocker {})
+            }
+            if !store.funded {
+                revert_error(NotFunded {})
+            }
+            if store.ready {
+                revert_error(AlreadyReady {})
+            }
+            if store.claimed || store.refunded {
+                revert_error(AlreadyClosed {})
+            }
+            if ctx.timestamp().as_seconds() >= (store.ready_by as u256) {
+                revert_error(ReadyWindowClosed {})
+            }
+            store.ready = true
+            log.emit(Ready { by: ctx.caller() })
+        }
+
+        Claim { half_claimer } uses (mut store, ctx: Ctx, log: mut Log, call: mut Call) {
+            if store.claimed || store.refunded {
+                revert_error(AlreadyClosed {})
+            }
+            let now = ctx.timestamp().as_seconds()
+            if !store.ready && now < (store.ready_by as u256) {
+                revert_error(NotReady {})
+            }
+            if now >= (store.t1 as u256) {
+                revert_error(ClaimWindowClosed {})
+            }
+            if !half_matches(half: half_claimer, commit: store.commit_half_claimer) {
+                revert_error(BadHalf {})
+            }
+            store.claimed = true
+            store.revealed_half = half_claimer
+            store.revealed_by_claimer = true
+            log.emit(HalfRevealed { half: half_claimer, by_claimer: true })
+
+            let fee_on_top = store.claimer == store.provider
+            var payout = if fee_on_top {
+                store.amount
+            } else {
+                store.amount - store.fee
+            }
+            let tip = store.claim_tip
+            if tip != 0 && ctx.caller() != store.claimer {
+                payout -= tip
+                let tip_outcome = call
+                    .send_value(addr: ctx.caller(), gas: ctx.gas(), value: wei(tip))
+                if !tip_outcome.success() {
+                    revert_error(TransferFailed {})
+                }
+            }
+            let claimer_outcome = call
+                .send_value(addr: store.claimer, gas: ctx.gas(), value: wei(payout))
+            if !claimer_outcome.success() {
+                revert_error(TransferFailed {})
+            }
+            if store.fee != 0 {
+                let fee_outcome = call
+                    .try_call(
+                        addr: store.cashier,
+                        gas: ctx.gas(),
+                        value: wei(store.fee),
+                        message: VaultMsg::DepositFor { recipient: store.fee_recipient },
+                    )
+                if !fee_outcome.success() {
+                    revert_error(TransferFailed {})
+                }
+            }
+        }
+
+        Refund { half_locker } uses (mut store, ctx: Ctx, log: mut Log, call: mut Call) {
+            if store.claimed || store.refunded {
+                revert_error(AlreadyClosed {})
+            }
+            let now = ctx.timestamp().as_seconds()
+            if now < (store.t1 as u256) && (now >= (store.ready_by as u256) || store.ready) {
+                revert_error(TooEarly {})
+            }
+            if !half_matches(half: half_locker, commit: store.commit_half_locker) {
+                revert_error(BadHalf {})
+            }
+            store.refunded = true
+            store.revealed_half = half_locker
+            store.revealed_by_claimer = false
+            log.emit(HalfRevealed { half: half_locker, by_claimer: false })
+            let outcome = call
+                .send_value(
+                    addr: store.locker,
+                    gas: ctx.gas(),
+                    value: ctx.selfbalance(),
+                )
+            if !outcome.success() {
+                revert_error(TransferFailed {})
+            }
+        }
+
+        Decline uses (mut store, ctx: Ctx, log: mut Log, call: mut Call) {
+            if ctx.caller() != store.claimer {
+                revert_error(NotClaimer {})
+            }
+            if store.claimed || store.refunded {
+                revert_error(AlreadyClosed {})
+            }
+            if store.ready {
+                revert_error(AlreadyReady {})
+            }
+            store.refunded = true
+            log.emit(Declined { claimer: ctx.caller() })
+            let outcome = call
+                .send_value(
+                    addr: store.locker,
+                    gas: ctx.gas(),
+                    value: ctx.selfbalance(),
+                )
+            if !outcome.success() {
+                revert_error(TransferFailed {})
+            }
+        }
+
+        RescueStrayEth uses (mut store, ctx: Ctx, log: mut Log, call: mut Call) {
+            if !store.claimed && !store.refunded {
+                revert_error(NotClosed {})
+            }
+            let balance = ctx.selfbalance().as_wei()
+            if balance == 0 {
+                revert_error(NothingToRescue {})
+            }
+            log.emit(
+                StrayRescued { token: Address::zero(), to: store.locker, amount: balance },
+            )
+            let outcome = call.send_value(addr: store.locker, gas: ctx.gas(), value: wei(balance))
+            if !outcome.success() {
+                revert_error(TransferFailed {})
+            }
+        }
+
+        RescueToken { token } uses (mut store, ctx: Ctx, log: mut Log, call: mut Call) {
+            if !store.claimed && !store.refunded {
+                revert_error(NotClosed {})
+            }
+            if token == Address::zero() || ctx.extcodesize(token) == 0 {
+                revert_error(BadToken {})
+            }
+            let balance_answer = call
+                .try_static(
+                    addr: token,
+                    gas: ctx.gas(),
+                    message: TokenMsg::BalanceOf { account: ctx.address() },
+                )
+            if !balance_answer.success() || balance_answer.returndata_len() != 32 {
+                revert_error(BadToken {})
+            }
+            let balance: u256 = balance_answer.decode()
+            if balance == 0 {
+                revert_error(NothingToRescue {})
+            }
+            log.emit(StrayRescued { token, to: store.locker, amount: balance })
+            let transfer_answer = call
+                .try_call(
+                    addr: token,
+                    gas: ctx.gas(),
+                    value: Wei::zero(),
+                    message: TokenMsg::Transfer { to: store.locker, amount: balance },
+                )
+            if !transfer_answer.success() {
+                revert_error(TransferFailed {})
+            }
+            let len = transfer_answer.returndata_len()
+            if len != 0 {
+                if len < 32 {
+                    revert_error(TransferFailed {})
+                }
+                let returned: bool = transfer_answer.decode()
+                if !returned {
+                    revert_error(TransferFailed {})
+                }
+            }
+        }
+    }
+}
