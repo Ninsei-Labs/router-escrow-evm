@@ -182,10 +182,10 @@ jobs:
         with:
           node-version: '24.22.1'
 
-      - name: Install Foundry v1.9.0
+      - name: Install Foundry v1.10.0
         uses: foundry-rs/foundry-toolchain@dba66c27052e63476d886f22216e119ba7e615bf # v1
         with:
-          version: v1.9.0
+          version: v1.10.0
 
       # THE SAME BYTE GUARD AS CI. A deployment from a tree whose sources differ from the recorded fingerprint would
       # put code on chain that no check in this repository has seen.
