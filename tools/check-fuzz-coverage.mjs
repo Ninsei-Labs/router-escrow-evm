@@ -18,7 +18,10 @@ if (!lcovPath || !sourcePath || actions.length === 0) {
 const source = readFileSync(sourcePath, "utf8").split(/\r?\n/);
 const ranges = new Map();
 for (const action of actions) {
-  const pattern = new RegExp(`function\\s+${action}\\s*\\(`);
+  // The action name comes from the caller, never from the fuzz report. Escape it before building the matcher so a
+  // name containing regex metacharacters cannot turn into a pattern.
+  const escaped = action.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const pattern = new RegExp(`function\\s+${escaped}\\s*\\(`);
   const start = source.findIndex((line) => pattern.test(line));
   if (start === -1) throw new Error(`no function ${action} in ${sourcePath}`);
   const bodyStart = source.findIndex((line, index) => index > start && line.includes("{"));
