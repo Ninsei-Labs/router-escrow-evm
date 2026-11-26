@@ -92,4 +92,4 @@ node tools/deploy-manifest.mjs \
   --run "$run" --network "$NETWORK" --tag "$TAG" --commit "$COMMIT" --compiler "$compiler" \
   --implementation "$implementation" --codehash "$codehash" --cashier "$cashier" \
   --factory-codehash "$factory_codehash" --block "$block" \
-  --out "$manifest" "${registry_args[@]}"
+  --out "$manifest" ${registry_args[@]+"${registry_args[@]}"}

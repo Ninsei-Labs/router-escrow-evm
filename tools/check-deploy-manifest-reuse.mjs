@@ -13,6 +13,7 @@ import { spawnSync } from "node:child_process";
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
 const TOOL = join(ROOT, "tools", "deploy-manifest.mjs");
+const PREFLIGHT = join(ROOT, "tools", "check-reusable-registry.mjs");
 const WORK = mkdtempSync(join(tmpdir(), "deploy-registry-reuse-"));
 
 const address = (digit) => `0x${digit.repeat(40)}`;
@@ -77,8 +78,12 @@ function baseArgs(runPath, outPath) {
   ];
 }
 
+function invokeTool(tool, args) {
+  return spawnSync(process.execPath, [tool, ...args], { cwd: ROOT, encoding: "utf8" });
+}
+
 function invoke(args) {
-  return spawnSync(process.execPath, [TOOL, ...args], { cwd: ROOT, encoding: "utf8" });
+  return invokeTool(TOOL, args);
 }
 
 function manifestAt(path) {
@@ -90,6 +95,28 @@ function firstLine(text) {
 }
 
 const priorPath = writeJson("prior.json", {
+  schema: 2,
+  vm: "evm",
+  network: "arbitrum-sepolia",
+  caip2: "eip155:421614",
+  chainRef: "421614",
+  artifacts: {
+    registry: {
+      role: "registry",
+      kind: "contract",
+      address: OLD_REGISTRY,
+      addressFormat: "hex-20",
+      tx: { kind: "hash", value: OLD_REGISTRY_TX },
+    },
+  },
+});
+
+const foreignPriorPath = writeJson("foreign-prior.json", {
+  schema: 2,
+  vm: "evm",
+  network: "arbitrum",
+  caip2: "eip155:42161",
+  chainRef: "42161",
   artifacts: {
     registry: {
       role: "registry",
@@ -131,6 +158,57 @@ check(
   "a release without a registry or a previous manifest fails closed",
   missing.status !== 0 && missing.stderr.includes("NinseiMakerRegistry"),
   firstLine(missing.stderr),
+);
+
+const foreignReuse = invoke([
+  ...baseArgs(reuseRun, join(WORK, "foreign-out.json")),
+  "--registry-from", foreignPriorPath,
+]);
+check(
+  "a previous manifest from another network is refused",
+  foreignReuse.status !== 0 && foreignReuse.stderr.includes("network"),
+  firstLine(foreignReuse.stderr),
+);
+
+const wrongChainPriorPath = writeJson("wrong-chain-prior.json", {
+  schema: 2,
+  vm: "evm",
+  network: "arbitrum-sepolia",
+  caip2: "eip155:42161",
+  chainRef: "42161",
+  artifacts: {
+    registry: {
+      role: "registry",
+      kind: "contract",
+      address: OLD_REGISTRY,
+      addressFormat: "hex-20",
+      tx: { kind: "hash", value: OLD_REGISTRY_TX },
+    },
+  },
+});
+const wrongChain = invoke([
+  ...baseArgs(reuseRun, join(WORK, "wrong-chain-out.json")),
+  "--registry-from", wrongChainPriorPath,
+]);
+check(
+  "a previous manifest from another chain is refused",
+  wrongChain.status !== 0 && wrongChain.stderr.includes("chain"),
+  firstLine(wrongChain.stderr),
+);
+
+const preflight = invokeTool(PREFLIGHT, [priorPath, "arbitrum-sepolia", "421614"]);
+check("the release preflight accepts the reusable registry", preflight.status === 0, firstLine(preflight.stderr));
+const foreignPreflight = invokeTool(PREFLIGHT, [foreignPriorPath, "arbitrum-sepolia", "421614"]);
+check(
+  "the release preflight refuses another network",
+  foreignPreflight.status !== 0 && foreignPreflight.stderr.includes("network"),
+  firstLine(foreignPreflight.stderr),
+);
+const wrongChainPreflight = invokeTool(PREFLIGHT, [wrongChainPriorPath, "arbitrum-sepolia", "421614"]);
+check(
+  "the release preflight refuses another chain",
+  wrongChainPreflight.status !== 0 && wrongChainPreflight.stderr.includes("chain"),
+  firstLine(wrongChainPreflight.stderr),
 );
 
 const badPriorPath = writeJson("bad-prior.json", { artifacts: {} });

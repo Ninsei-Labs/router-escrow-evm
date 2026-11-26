@@ -23,6 +23,7 @@
 
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
+import { readReusableRegistry } from "./manifest-registry.mjs";
 
 function arg(name) {
   const index = process.argv.indexOf(`--${name}`);
@@ -97,16 +98,9 @@ if (createdRegistry) {
   registryAddress = address(createdRegistry.contractAddress, "registry");
   registryTx = tx(createdRegistry.hash);
 } else if (registryFrom !== null) {
-  const previous = JSON.parse(readFileSync(registryFrom, "utf8"));
-  const previousRegistry = previous && previous.artifacts && previous.artifacts.registry;
-  if (!previousRegistry || previousRegistry.role !== "registry") {
-    throw new Error(`no registry artifact in ${registryFrom}`);
-  }
-  if (!previousRegistry.tx || previousRegistry.tx.kind !== "hash") {
-    throw new Error(`registry tx in ${registryFrom} is not a typed hash reference`);
-  }
-  registryAddress = address(previousRegistry.address, `registry in ${registryFrom}`);
-  registryTx = tx(previousRegistry.tx.value);
+  const reused = readReusableRegistry(registryFrom, { network, chainId });
+  registryAddress = reused.address;
+  registryTx = reused.tx;
 } else {
   throw new Error("the broadcast file has no NinseiMakerRegistry; pass --registry-from an existing manifest");
 }
