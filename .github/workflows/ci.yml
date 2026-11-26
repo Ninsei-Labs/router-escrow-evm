@@ -98,6 +98,9 @@ jobs:
       - name: Deployment manifest
         run: node tools/check-deploy-manifest.mjs --teeth
 
+      - name: Deployment registry reuse
+        run: node tools/check-deploy-manifest-reuse.mjs
+
       - name: EVM network registry
         run: node tools/evm-network.mjs check
 

@@ -81,8 +81,15 @@ if [ -f "$manifest" ]; then
   cp "$manifest" "deployments/archive/$chain-$old_tag.json"
 fi
 
+# A FACTORY-ONLY RELEASE KEEPS THE NETWORK REGISTRY. `deploy-manifest.mjs` reads the previous artifact and carries
+# its original transaction; a registry CREATE in the current broadcast still wins as the explicit replacement.
+registry_args=()
+if [ -f "$manifest" ]; then
+  registry_args=(--registry-from "$manifest")
+fi
+
 node tools/deploy-manifest.mjs \
   --run "$run" --network "$NETWORK" --tag "$TAG" --commit "$COMMIT" --compiler "$compiler" \
   --implementation "$implementation" --codehash "$codehash" --cashier "$cashier" \
   --factory-codehash "$factory_codehash" --block "$block" \
-  --out "$manifest"
+  --out "$manifest" ${registry_args[@]+"${registry_args[@]}"}

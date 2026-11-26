@@ -7,6 +7,13 @@ The file is opened as a pull request; it is never pushed straight to `main`. Bef
 the workflow copies it to `deployments/archive/<chainId>-<previous-tag>.json`: old orders remain on the old factory,
 and a recovery page must still find that address.
 
+A factory release keeps the network's existing maker registry: `artifacts.registry` carries the same address and its
+original deployment transaction, and the broadcast contains no registry CREATE. The registry is deployed only for a
+network with no reusable manifest, or when a manual run explicitly sets `registry=true` to replace it. That manual
+run is not a release and does not write a manifest; record the replacement manifest after migrating maker records.
+A release with a registry CREATE uses the new registry and its transaction, so replacement is visible in the
+manifest.
+
 The file is the source of truth for the node and the clients. Do not copy addresses from a transaction log into a
 config: read this file.
 
@@ -54,7 +61,9 @@ from `caip2`, not used as the primary key.
 from the factory after deployment, because it is created inside the factory's constructor and is not a top-level
 CREATE. `factory.codeHash` is the policy hash the SDK exposes as `KNOWN_FACTORY_CODES`; `anchor.value` is the block
 that contains the factory creation transaction. `transactions` uses typed references (`hash`, `signature`, `txid`)
-so the same shape can carry a Solana signature or a Bitcoin txid later.
+so the same shape can carry a Solana signature or a Bitcoin txid later. On a reuse release `transactions` lists only
+the current broadcast, so the registry is absent there; `artifacts.registry.tx` keeps its original deployment
+transaction.
 
 Schema 1 files are archive-only. Do not add new schema 1 manifests; the SDK generator refuses them.
 

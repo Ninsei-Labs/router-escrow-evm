@@ -111,15 +111,27 @@ jobs:
               echo "::error::tag $TAG points at $GITHUB_SHA, which is not on main"
               exit 1
             fi
-            registry=true
+            chain_id=$(node tools/evm-network.mjs field "$network" chainId)
+            # A FACTORY RELEASE REUSES THE NETWORK'S REGISTRY. Deploying a fresh registry on every release would
+            # leave it empty and force every maker to recreate their records. The registry is deployed only for a
+            # network with no reusable manifest, or explicitly through the manual `registry=true` input.
+            if [ -f "deployments/evm/$network.json" ]; then
+              if ! node tools/check-reusable-registry.mjs "deployments/evm/$network.json" "$network" "$chain_id"; then
+                echo "::error::existing manifest for $network has no reusable registry"
+                exit 1
+              fi
+              registry=false
+            else
+              registry=true
+            fi
             broadcast=true
           else
             network="$INPUT_NETWORK"
             registry="$INPUT_REGISTRY"
             broadcast="$INPUT_BROADCAST"
+            chain_id=$(node tools/evm-network.mjs field "$network" chainId)
           fi
           environment=$(node tools/evm-network.mjs field "$network" environment)
-          chain_id=$(node tools/evm-network.mjs field "$network" chainId)
           rpc_secret=$(node tools/evm-network.mjs field "$network" rpcSecret)
           verifier_key_secret=$(node tools/evm-network.mjs field "$network" verifierKeySecret)
           {
