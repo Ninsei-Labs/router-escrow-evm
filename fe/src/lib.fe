@@ -1,3 +1,9 @@
+// The Fe model is a differential oracle, not a deployable escrow.
+//
+// MODEL BOUND: `fee_bps` is `u16` here because the constructor ABI carries the signed terms as fixed tuples. The
+// Solidity quote carries a `uint256`. Every fee at or below the cap (200 bps) is representable, so the birth matrix
+// compares every reachable fee; a quote with `feeBps` above 65535 has no Fe value and is outside this model.
+
 use std::abi::Bytes32
 use std::evm::{Address, Call, Ctx, Log, StorageMap, Wei, revert_error, wei}
 
