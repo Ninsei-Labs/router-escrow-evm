@@ -15,6 +15,11 @@
 //     --network arbitrum-sepolia --tag contracts-testnet-2026.10.21 --commit <sha> --compiler 0.8.38 \
 //     --implementation 0x... --codehash 0x... --cashier 0x... --factory-codehash 0x... --block 123 \
 //     --out deployments/evm/arbitrum-sepolia.json
+//
+// A release that keeps the network's existing maker registry passes --registry-from <previous manifest>. The
+// registry artifact then carries the previous address and its ORIGINAL deployment transaction, so a factory-only
+// release does not make makers recreate their records. A registry CREATE in the current broadcast wins: that is
+// the explicit replacement path.
 
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
@@ -60,6 +65,7 @@ const implementationCodeHash = hash(arg("codehash"), "codehash");
 const cashierArg = process.argv.includes("--cashier") ? address(arg("cashier"), "cashier") : null;
 const factoryCodeHash = hash(arg("factory-codehash"), "factory-codehash");
 const blockArg = optionalArg("block");
+const registryFrom = optionalArg("registry-from");
 const out = arg("out");
 
 if (!networkPattern.test(network)) throw new Error(`not a network slug: ${network}`);
@@ -79,13 +85,31 @@ const created = (run.transactions || []).filter(
 const byName = new Map(created.map((entry) => [entry.contractName, entry]));
 const factory = byName.get("NinseiEscrowFactory");
 const nestedCashier = byName.get("NinseiFeeVault");
-const registry = byName.get("NinseiMakerRegistry");
+const createdRegistry = byName.get("NinseiMakerRegistry");
 
 if (!factory) throw new Error("the broadcast file has no NinseiEscrowFactory");
 address(factory.contractAddress, "factory");
 if (cashierArg === null && !nestedCashier) throw new Error("the broadcast file has no NinseiFeeVault");
-if (!registry) throw new Error("schema 2 requires NinseiMakerRegistry; deploy with DEPLOY_REGISTRY=true");
-address(registry.contractAddress, "registry");
+
+let registryAddress;
+let registryTx;
+if (createdRegistry) {
+  registryAddress = address(createdRegistry.contractAddress, "registry");
+  registryTx = tx(createdRegistry.hash);
+} else if (registryFrom !== null) {
+  const previous = JSON.parse(readFileSync(registryFrom, "utf8"));
+  const previousRegistry = previous && previous.artifacts && previous.artifacts.registry;
+  if (!previousRegistry || previousRegistry.role !== "registry") {
+    throw new Error(`no registry artifact in ${registryFrom}`);
+  }
+  if (!previousRegistry.tx || previousRegistry.tx.kind !== "hash") {
+    throw new Error(`registry tx in ${registryFrom} is not a typed hash reference`);
+  }
+  registryAddress = address(previousRegistry.address, `registry in ${registryFrom}`);
+  registryTx = tx(previousRegistry.tx.value);
+} else {
+  throw new Error("the broadcast file has no NinseiMakerRegistry; pass --registry-from an existing manifest");
+}
 
 const receipts = Array.isArray(run.receipts) ? run.receipts : [];
 const receipt = receipts.find(
@@ -127,9 +151,9 @@ const artifacts = {
   registry: {
     role: "registry",
     kind: "contract",
-    address: registry.contractAddress,
+    address: registryAddress,
     addressFormat: "hex-20",
-    tx: tx(registry.hash),
+    tx: registryTx,
   },
   implementation: {
     role: "implementation",
