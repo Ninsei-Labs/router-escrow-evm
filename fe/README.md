@@ -47,5 +47,16 @@ tools/check-fe-differential.sh
 The script builds `fe/`, then runs only `test/FeDifferential.t.sol` with `FE_DIFFERENTIAL=true` and
 `--evm-version cancun`. Generated artifacts live in `fe/out/` and are ignored by git.
 
+## Mutation checks
+
+`tools/check-fe-mutations.sh` mutates the Fe model one change at a time and requires the differential suite to
+fail:
+
+- `claim` ignores the `ready` mark;
+- `refund` ignores the `ready` mark;
+- the sell payout drops the fee.
+
+The script restores `fe/src/lib.fe` on exit. It is a harness check, not part of the production gate.
+
 The Fe source is pinned to the compiler line that was tested. A Fe compiler change can move bytecode and behavior;
 rebuild and rerun the differential suite before changing the pin.

@@ -17,6 +17,14 @@ interface Vm {
     function envOr(string calldata name, bool defaultValue) external view returns (bool);
     function skip(bool skipTest) external;
     function expectRevert(bytes4 selector) external;
+
+    struct Log {
+        bytes32[] topics;
+        bytes data;
+        address emitter;
+    }
+    function recordLogs() external;
+    function getRecordedLogs() external returns (Log[] memory);
 }
 
 interface IOrder {
@@ -26,6 +34,9 @@ interface IOrder {
     error ClaimWindowClosed();
     error AlreadyClosed();
     error AlreadyReady();
+    error NothingToRescue();
+    error NotClosed();
+    error BadToken();
 
     function funded() external view returns (bool);
     function ready() external view returns (bool);
@@ -38,12 +49,38 @@ interface IOrder {
     function claim(bytes32 halfClaimer) external;
     function refund(bytes32 halfLocker) external;
     function decline() external;
+    function rescueStrayEth() external;
+    function rescueToken(address token) external;
 }
 
 interface IVault {
+    error ZeroRecipient();
+    error NothingToWithdraw();
+    error TransferFailed();
+
     function balanceOf(address recipient) external view returns (uint256);
     function depositFor(address recipient) external payable;
     function withdraw() external;
+}
+
+/// @dev A minimal ERC-20 for the rescue comparison: exactly `balanceOf` and `transfer`.
+contract DiffToken {
+    mapping(address => uint256) public balanceOf;
+
+    function mint(address to, uint256 amount) external {
+        balanceOf[to] += amount;
+    }
+
+    function transfer(address to, uint256 amount) external returns (bool) {
+        balanceOf[msg.sender] -= amount;
+        balanceOf[to] += amount;
+        return true;
+    }
+}
+
+/// @dev A recipient that refuses native ETH, used for the vault's failed-withdrawal path.
+contract RefusingRecipient {
+    function depositFor(address) external payable {}
 }
 
 /// @dev The registry the escrow calls at birth. It answers exactly one question, as the real one does.
@@ -142,6 +179,9 @@ contract FeDifferentialTest {
     bytes32 private constant PT_LOCKER = keccak256("ed-point-locker");
     bytes32 private constant PT_CLAIMER = keccak256("ed-point-claimer");
     bytes32 private constant PT_VIEW_LOCKER = keccak256("ed-view-point-locker");
+    bytes32 private constant READY_TOPIC = keccak256("Ready(address)");
+    bytes32 private constant HALF_TOPIC = keccak256("HalfRevealed(bytes32,bool)");
+    bytes32 private constant DECLINED_TOPIC = keccak256("Declined(address)");
 
     address private provider;
     DiffRegistry private registry;
@@ -231,6 +271,93 @@ contract FeDifferentialTest {
         assertEq(LOCKER.balance - lockerBefore, 2 * (AMOUNT + FEE), "decline refund");
     }
 
+    function test_ready_then_claim_before_ready_by_matches() public {
+        (IOrder sol, IOrder fe) = _open();
+
+        VM.warp(uint256(readyBy) - 1);
+        VM.prank(LOCKER);
+        sol.markReady();
+        VM.prank(LOCKER);
+        fe.markReady();
+
+        uint256 providerBefore = provider.balance;
+        uint256 senderBefore = address(this).balance;
+        sol.claim(HALF_CLAIMER);
+        fe.claim(HALF_CLAIMER);
+
+        _assertSameState(sol, fe);
+        assertEq(provider.balance - providerBefore, 2 * (AMOUNT - CLAIM_TIP), "ready claim payout");
+        assertEq(address(this).balance - senderBefore, 2 * CLAIM_TIP, "ready claim tip");
+    }
+
+    function test_ready_then_refund_before_ready_by_matches() public {
+        (IOrder sol, IOrder fe) = _open();
+
+        VM.warp(uint256(readyBy) - 1);
+        VM.prank(LOCKER);
+        sol.markReady();
+        VM.prank(LOCKER);
+        fe.markReady();
+
+        VM.expectRevert(IOrder.TooEarly.selector);
+        sol.refund(HALF_LOCKER);
+        VM.expectRevert(IOrder.TooEarly.selector);
+        fe.refund(HALF_LOCKER);
+    }
+
+    function test_rescue_paths_match() public {
+        (IOrder sol, IOrder fe) = _open();
+        VM.warp(uint256(t1) + 1);
+        sol.refund(HALF_LOCKER);
+        fe.refund(HALF_LOCKER);
+
+        VM.deal(address(sol), 0.1 ether);
+        VM.deal(address(fe), 0.1 ether);
+        uint256 lockerBefore = LOCKER.balance;
+        sol.rescueStrayEth();
+        fe.rescueStrayEth();
+        assertEq(LOCKER.balance - lockerBefore, 0.2 ether, "stray ETH rescue");
+
+        DiffToken token = new DiffToken();
+        token.mint(address(sol), 7 ether);
+        token.mint(address(fe), 7 ether);
+        sol.rescueToken(address(token));
+        fe.rescueToken(address(token));
+        assertEq(token.balanceOf(LOCKER), 14 ether, "stray token rescue");
+        assertEq(token.balanceOf(address(sol)), 0, "solidity token cleared");
+        assertEq(token.balanceOf(address(fe)), 0, "fe token cleared");
+
+        VM.expectRevert(IOrder.NothingToRescue.selector);
+        sol.rescueStrayEth();
+        VM.expectRevert(IOrder.NothingToRescue.selector);
+        fe.rescueStrayEth();
+    }
+
+    function test_fee_vault_refusals_match() public {
+        NinseiFeeVault solidityVault = new NinseiFeeVault();
+        address feVault = _deployFe("NinseiFeeVaultFe.bin", "", 0);
+
+        VM.expectRevert(IVault.ZeroRecipient.selector);
+        IVault(address(solidityVault)).depositFor{value: 1 ether}(address(0));
+        VM.expectRevert(IVault.ZeroRecipient.selector);
+        IVault(feVault).depositFor{value: 1 ether}(address(0));
+
+        VM.expectRevert(IVault.NothingToWithdraw.selector);
+        IVault(address(solidityVault)).withdraw();
+        VM.expectRevert(IVault.NothingToWithdraw.selector);
+        IVault(feVault).withdraw();
+
+        RefusingRecipient refusing = new RefusingRecipient();
+        IVault(address(solidityVault)).depositFor{value: 1 ether}(address(refusing));
+        IVault(feVault).depositFor{value: 1 ether}(address(refusing));
+        VM.expectRevert(IVault.TransferFailed.selector);
+        VM.prank(address(refusing));
+        solidityVault.withdraw();
+        VM.expectRevert(IVault.TransferFailed.selector);
+        VM.prank(address(refusing));
+        IVault(feVault).withdraw();
+    }
+
     function test_fee_vault_matches() public {
         NinseiFeeVault solidityVault = new NinseiFeeVault();
         address feVault = _deployFe("NinseiFeeVaultFe.bin", "", 0);
@@ -246,6 +373,79 @@ contract FeDifferentialTest {
         VM.prank(FEE_TO);
         IVault(feVault).withdraw();
         assertEq(FEE_TO.balance - beforeBalance, 2 ether, "both withdrawals");
+    }
+
+    function test_events_match() public {
+        (IOrder sol, IOrder fe) = _open();
+        (IOrder declinedSol, IOrder declinedFe) = _open();
+
+        VM.warp(uint256(readyBy) - 1);
+        VM.recordLogs();
+        VM.prank(LOCKER);
+        sol.markReady();
+        Vm.Log[] memory solReady = VM.getRecordedLogs();
+        VM.recordLogs();
+        VM.prank(LOCKER);
+        fe.markReady();
+        Vm.Log[] memory feReady = VM.getRecordedLogs();
+        _assertEvent(solReady, feReady, address(sol), address(fe), READY_TOPIC);
+
+        VM.warp(uint256(readyBy) + 1);
+        VM.recordLogs();
+        sol.claim(HALF_CLAIMER);
+        Vm.Log[] memory solClaim = VM.getRecordedLogs();
+        VM.recordLogs();
+        fe.claim(HALF_CLAIMER);
+        Vm.Log[] memory feClaim = VM.getRecordedLogs();
+        _assertEvent(solClaim, feClaim, address(sol), address(fe), HALF_TOPIC);
+
+        VM.warp(uint256(readyBy) - 1);
+        VM.recordLogs();
+        VM.prank(provider);
+        declinedSol.decline();
+        Vm.Log[] memory solDeclined = VM.getRecordedLogs();
+        VM.recordLogs();
+        VM.prank(provider);
+        declinedFe.decline();
+        Vm.Log[] memory feDeclined = VM.getRecordedLogs();
+        _assertEvent(solDeclined, feDeclined, address(declinedSol), address(declinedFe), DECLINED_TOPIC);
+    }
+
+    function _assertEvent(
+        Vm.Log[] memory solLogs,
+        Vm.Log[] memory feLogs,
+        address solEmitter,
+        address feEmitter,
+        bytes32 topic0
+    ) internal pure {
+        Vm.Log[] memory a = _filtered(solLogs, solEmitter, topic0);
+        Vm.Log[] memory b = _filtered(feLogs, feEmitter, topic0);
+        require(a.length == 1 && b.length == 1, "one event on each side");
+        require(a[0].topics.length == b[0].topics.length, "topic count");
+        for (uint256 i = 0; i < a[0].topics.length; i++) {
+            assertEq(a[0].topics[i], b[0].topics[i], "event topic");
+        }
+        assertEq(keccak256(a[0].data), keccak256(b[0].data), "event data");
+    }
+
+    function _filtered(Vm.Log[] memory logs, address emitter, bytes32 topic0)
+        internal
+        pure
+        returns (Vm.Log[] memory out)
+    {
+        uint256 count;
+        for (uint256 i = 0; i < logs.length; i++) {
+            if (logs[i].emitter == emitter && logs[i].topics.length > 0 && logs[i].topics[0] == topic0) {
+                count++;
+            }
+        }
+        out = new Vm.Log[](count);
+        uint256 cursor;
+        for (uint256 i = 0; i < logs.length; i++) {
+            if (logs[i].emitter == emitter && logs[i].topics.length > 0 && logs[i].topics[0] == topic0) {
+                out[cursor++] = logs[i];
+            }
+        }
     }
 
     function _open() internal returns (IOrder sol, IOrder fe) {
