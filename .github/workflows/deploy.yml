@@ -15,7 +15,9 @@ name: deploy
 # never pushed straight to `main`. The manifest is the single source of truth for the node and the clients.
 #
 # WHAT THE RUNNER NEEDS (repository or environment secrets, never committed):
-#   every network in tools/evm-networks.json names its own RPC and verifier secrets;
+#   each GitHub Environment supplies the RPC and verifier secrets under their network names
+#   (ARBITRUM_SEPOLIA_RPC_URL / ARBITRUM_RPC_URL and ARBISCAN_API_KEY); the workflow reads them
+#   by those static names, so GitHub never hands the job every repository secret;
 #   DEPLOYER_PRIVATE_KEY                        - a deployer key with gas only, never a user's key
 #   DEPLOY_PR_TOKEN                             - optional; a token that can open pull requests. Without it the
 #                                                 fallback `github.token` still opens the PR, but GitHub does not run
@@ -73,8 +75,6 @@ jobs:
       network: ${{ steps.decide.outputs.network }}
       environment: ${{ steps.decide.outputs.environment }}
       chain_id: ${{ steps.decide.outputs.chain_id }}
-      rpc_secret: ${{ steps.decide.outputs.rpc_secret }}
-      verifier_key_secret: ${{ steps.decide.outputs.verifier_key_secret }}
       registry: ${{ steps.decide.outputs.registry }}
       broadcast: ${{ steps.decide.outputs.broadcast }}
     steps:
@@ -132,15 +132,11 @@ jobs:
             chain_id=$(node tools/evm-network.mjs field "$network" chainId)
           fi
           environment=$(node tools/evm-network.mjs field "$network" environment)
-          rpc_secret=$(node tools/evm-network.mjs field "$network" rpcSecret)
-          verifier_key_secret=$(node tools/evm-network.mjs field "$network" verifierKeySecret)
           {
             echo "run=true"
             echo "network=$network"
             echo "environment=$environment"
             echo "chain_id=$chain_id"
-            echo "rpc_secret=$rpc_secret"
-            echo "verifier_key_secret=$verifier_key_secret"
             echo "registry=$registry"
             echo "broadcast=$broadcast"
           } >> "$GITHUB_OUTPUT"
@@ -299,8 +295,8 @@ jobs:
           EXPECTED_CHAIN_ID: ${{ needs.prepare.outputs.chain_id }}
           REGISTRY: ${{ needs.prepare.outputs.registry }}
           BROADCAST: ${{ needs.prepare.outputs.broadcast }}
-          RPC_URL: ${{ secrets[needs.prepare.outputs.rpc_secret] }}
-          VERIFIER_KEY: ${{ secrets[needs.prepare.outputs.verifier_key_secret] }}
+          RPC_URL: ${{ needs.prepare.outputs.network == 'arbitrum-sepolia' && secrets.ARBITRUM_SEPOLIA_RPC_URL || secrets.ARBITRUM_RPC_URL }}
+          VERIFIER_KEY: ${{ secrets.ARBISCAN_API_KEY }}
           DEPLOYER_PRIVATE_KEY: ${{ secrets.DEPLOYER_PRIVATE_KEY }}
         run: |
           set -eu
@@ -382,7 +378,7 @@ jobs:
           NETWORK: ${{ needs.prepare.outputs.network }}
           TAG: ${{ github.event.release.tag_name }}
           COMMIT: ${{ github.sha }}
-          RPC_URL: ${{ secrets[needs.prepare.outputs.rpc_secret] }}
+          RPC_URL: ${{ needs.prepare.outputs.network == 'arbitrum-sepolia' && secrets.ARBITRUM_SEPOLIA_RPC_URL || secrets.ARBITRUM_RPC_URL }}
           CHAIN_ID: ${{ steps.deploy.outputs.chain_id }}
         run: bash tools/record-deploy-manifest.sh
 
@@ -432,8 +428,8 @@ jobs:
         env:
           NETWORK: ${{ needs.prepare.outputs.network }}
           CHAIN_ID: ${{ steps.deploy.outputs.chain_id }}
-          RPC_URL: ${{ secrets[needs.prepare.outputs.rpc_secret] }}
-          VERIFIER_KEY: ${{ secrets[needs.prepare.outputs.verifier_key_secret] }}
+          RPC_URL: ${{ needs.prepare.outputs.network == 'arbitrum-sepolia' && secrets.ARBITRUM_SEPOLIA_RPC_URL || secrets.ARBITRUM_RPC_URL }}
+          VERIFIER_KEY: ${{ secrets.ARBISCAN_API_KEY }}
         run: |
           set -eu
           if [ -z "$CHAIN_ID" ]; then echo "::error::the deploy step did not report a chain id"; exit 1; fi

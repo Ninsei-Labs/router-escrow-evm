@@ -1,8 +1,9 @@
 // Resolve the EVM networks this repository can deploy to.
 //
-// One registry, one source for the chain id, the deployment environment, the RPC secret and the verifier key. The
-// deploy workflow calls this tool instead of hard-coding `arbitrum` in several steps. Adding a network is an entry
-// here plus its secrets; no workflow edit.
+// One registry, one source for the chain id, the deployment environment and the release prefix. The deploy workflow
+// calls this tool instead of hard-coding `arbitrum` in several steps. RPC and verifier secrets stay environment
+// secrets with their network names; the workflow reads them by static name, never by a computed index. Adding a
+// network means an entry here, its environment secrets, and its branch in the static RPC expression.
 //
 // Usage:
 //   node tools/evm-network.mjs field <network> <field>
@@ -17,7 +18,6 @@ const FILE = join(ROOT, "tools", "evm-networks.json");
 const NETWORKS = JSON.parse(readFileSync(FILE, "utf8"));
 const PREFIXES = ["contracts-testnet", "contracts-mainnet"];
 const NETWORK_PATTERN = /^[a-z0-9][a-z0-9-]*$/;
-const SECRET_PATTERN = /^[A-Z][A-Z0-9_]*$/;
 
 function die(message) {
   console.error(message);
@@ -53,17 +53,12 @@ function resolveRelease(tag) {
 function check() {
   const problems = [];
   const chainIds = new Map();
-  const rpcSecrets = new Map();
   for (const [name, cfg] of Object.entries(NETWORKS)) {
     if (!NETWORK_PATTERN.test(name)) problems.push(`${name}: not a network slug`);
     if (!Number.isSafeInteger(cfg.chainId) || cfg.chainId <= 0) problems.push(`${name}: bad chainId`);
     if (chainIds.has(cfg.chainId)) problems.push(`${name}: chainId ${cfg.chainId} is also ${chainIds.get(cfg.chainId)}`);
     chainIds.set(cfg.chainId, name);
     if (!PREFIXES.includes(cfg.releasePrefix)) problems.push(`${name}: bad releasePrefix`);
-    if (!SECRET_PATTERN.test(cfg.rpcSecret || "")) problems.push(`${name}: bad rpcSecret`);
-    if (rpcSecrets.has(cfg.rpcSecret)) problems.push(`${name}: rpcSecret is also used by ${rpcSecrets.get(cfg.rpcSecret)}`);
-    rpcSecrets.set(cfg.rpcSecret, name);
-    if (!SECRET_PATTERN.test(cfg.verifierKeySecret || "")) problems.push(`${name}: bad verifierKeySecret`);
     if (typeof cfg.environment !== "string" || !cfg.environment.trim()) problems.push(`${name}: empty environment`);
     if (cfg.legacy === true) {
       const prefix = cfg.releasePrefix;
