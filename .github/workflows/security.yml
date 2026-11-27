@@ -40,10 +40,10 @@ jobs:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
-      - name: Install Foundry v1.10.0
+      - name: Install Foundry v1.10.1
         uses: foundry-rs/foundry-toolchain@dba66c27052e63476d886f22216e119ba7e615bf # v1
         with:
-          version: v1.10.0
+          version: v1.10.1
 
       # THE REPORT IS SARIF, so the findings appear under Security -> Code scanning next to CodeQL. fail-on: medium
       # keeps every finding at or above medium from merging while the low and informational layers stay a report.
