@@ -2284,6 +2284,58 @@ contract NinseiEscrowTest {
         require(NinseiEscrow(payable(first)).termsHash() != bytes32(0), "terms must be non-zero");
     }
 
+    /// @dev ONE SALT, ONE FUNDED ORDER. The CREATE2 salt is the quote salt, but the conditions are part of the init
+    /// code, so without this guard a second quote with the same salt would create a different escrow. The recovery
+    /// key search keys on that salt; two orders there are indistinguishable.
+    function testFactoryRejectsASecondOrderWithTheSameSalt() public {
+        NinseiEscrowFactory freshFactory = new NinseiEscrowFactory();
+        OrderQuote.Quote memory q1 = buyQuote(AMOUNT, 0, FEE_TO);
+        q1.cashier = freshFactory.cashier();
+        q1.locker = address(this);
+        q1.salt = keccak256("one-salt-order");
+        (bytes32 r1, bytes32 s1, uint8 v1) = signFor(q1, address(freshFactory));
+        vm.deal(address(this), AMOUNT * 3);
+        address first = freshFactory.createOrderAndFund{value: AMOUNT}(q1, r1, s1, v1);
+        require(freshFactory.escrowBySalt(q1.salt) == first, "the first order must reserve the salt");
+
+        // ANOTHER BUY, SAME SALT: a distinct signed quote (another tip) still names the same search key.
+        OrderQuote.Quote memory q2 = buyQuote(AMOUNT, 0, FEE_TO);
+        q2.cashier = freshFactory.cashier();
+        q2.locker = address(this);
+        q2.salt = q1.salt;
+        q2.claimTip = 1;
+        (bytes32 r2, bytes32 s2, uint8 v2) = signFor(q2, address(freshFactory));
+        try freshFactory.createOrderAndFund{value: AMOUNT}(q2, r2, s2, v2) {
+            revert("a second buy with the same salt created an order");
+        } catch (bytes memory reason) {
+            require(bytes4(reason) == NinseiEscrowFactory.SaltAlreadyUsed.selector, "wrong second-buy refusal");
+        }
+
+        // THE OTHER SIDE WITH THE SAME SALT IS THE SAME REFUSAL.
+        OrderQuote.Quote memory q3 = sellQuote(AMOUNT, 0, FEE_TO);
+        q3.cashier = freshFactory.cashier();
+        q3.locker = address(this);
+        q3.salt = q1.salt;
+        (bytes32 r3, bytes32 s3, uint8 v3) = signFor(q3, address(freshFactory));
+        try freshFactory.createOrderAndFund{value: AMOUNT}(q3, r3, s3, v3) {
+            revert("a sale with the same salt created an order");
+        } catch (bytes memory reason) {
+            require(bytes4(reason) == NinseiEscrowFactory.SaltAlreadyUsed.selector, "wrong sale refusal");
+        }
+
+        require(first.balance == AMOUNT, "the first deposit must stay intact");
+        require(address(freshFactory).balance == 0, "the factory must keep no ETH");
+
+        // A FRESH SALT IS STILL A NEW ORDER.
+        OrderQuote.Quote memory q4 = buyQuote(AMOUNT, 0, FEE_TO);
+        q4.cashier = freshFactory.cashier();
+        q4.locker = address(this);
+        q4.salt = keccak256("fresh-salt-order");
+        (bytes32 r4, bytes32 s4, uint8 v4) = signFor(q4, address(freshFactory));
+        address second = freshFactory.createOrderAndFund{value: AMOUNT}(q4, r4, s4, v4);
+        require(second != first && freshFactory.escrowBySalt(q4.salt) == second, "a fresh salt must create an order");
+    }
+
     /// @dev THE DEPOSITOR-BY-SIGNATURE PATH (`createOrderAndFundByDepositor`) AND ITS TWO TESTS WERE REMOVED
     /// (issue #7). The factory no longer has that path: `createOrderAndFund` - where the payer and the refund
     /// recipient are the same address - is the only way to birth an order. The subject of those tests is gone,
