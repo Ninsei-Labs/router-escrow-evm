@@ -29,6 +29,10 @@ contract EscrowInvariantTest {
         require(harness.echidna_outcomes_are_exclusive(), "claimed and refunded at once");
     }
 
+    function invariant_bad_half_never_closes() public view {
+        require(harness.echidna_bad_half_never_closes(), "a wrong half closed an order");
+    }
+
     function invariant_closed_order_is_empty() public view {
         require(harness.echidna_closed_order_is_empty(), "a closed order kept ETH");
     }

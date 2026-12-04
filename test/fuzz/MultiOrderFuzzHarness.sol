@@ -27,8 +27,28 @@ contract MultiFuzzRegistry {
     }
 }
 
-/// @title MultiOrderFuzzHarness - three independent orders under one factory and one cashier
-/// @notice The single-order harness proves one deal's lifecycle. This one puts three orders in the same
+/// @dev A sell order's provider is the locker and must fund its own escrow. The quote key is delegated to this
+/// contract through the registry, so no constructor-time impersonation is needed.
+contract SellProvider {
+    NinseiEscrowFactory private immutable factory;
+
+    constructor(NinseiEscrowFactory factory_) {
+        factory = factory_;
+    }
+
+    function create(OrderQuote.Quote calldata quote, bytes32 sigR, bytes32 sigS, uint8 sigV)
+        external
+        payable
+        returns (NinseiEscrow)
+    {
+        return NinseiEscrow(payable(factory.createOrderAndFund{value: msg.value}(quote, sigR, sigS, sigV)));
+    }
+
+    receive() external payable {}
+}
+
+/// @title MultiOrderFuzzHarness - independent buy and sell orders under one factory and one cashier
+/// @notice The single-order harness proves one deal's lifecycle. This one puts buy and sell orders in the same
 ///         factory and the same fee vault and asks the properties that only several orders can break:
 ///         one order's claim, refund or decline must not move another order's balance or status, the vault
 ///         must stay equal to the sum of its credits, and `termsHash`/`predict` must not change after birth.
@@ -36,6 +56,7 @@ contract MultiOrderFuzzHarness {
     IMultiFuzzVm private constant VM = IMultiFuzzVm(0x7109709ECfa91a80626fF3989D68f67F5b1DD12D);
 
     uint256 private constant PROVIDER_KEY = 0xA11CE;
+    uint256 private constant SELL_PROVIDER_KEY = 0xB0B;
     uint256 private constant SECP_GX = 0x79BE667EF9DCBBAC55A06295CE870B07029BFCDB2DCE28D959F2815B16F81798;
     uint256 private constant SECP_N = 0xFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFEBAAEDCE6AF48A03BBFD25E8CD0364141;
 
@@ -57,9 +78,13 @@ contract MultiOrderFuzzHarness {
     ReentrantFeeRecipient public reentrantRecipient;
     /// @dev Cleared the first time a timed action's outcome disagrees with its window, and never set again.
     bool public windowsExact = true;
+    /// @dev Cleared if a sell claim does not pay the claimer `amount - fee`.
+    bool public sellPayoutsExact = true;
     NinseiEscrowFactory public factory;
     NinseiFeeVault public vault;
     MultiFuzzRegistry public registry;
+    SellProvider public sellProvider;
+    address public sellQuoteKey;
 
     bytes32 public halfClaimer = keccak256("multi fuzz claimer half");
     bytes32 public halfLocker = keccak256("multi fuzz locker half");
@@ -71,43 +96,59 @@ contract MultiOrderFuzzHarness {
     constructor() payable {
         VM.deal(address(this), 100 ether);
         provider = VM.addr(PROVIDER_KEY);
+        // The provider funds the sell orders; the buy orders are funded by the harness.
+        VM.deal(provider, 100 ether);
         registry = new MultiFuzzRegistry();
         registry.setProviderOf(provider, provider);
         factory = new NinseiEscrowFactory();
         vault = NinseiFeeVault(factory.cashier());
+        sellProvider = new SellProvider(factory);
+        sellQuoteKey = VM.addr(SELL_PROVIDER_KEY);
+        registry.setProviderOf(sellQuoteKey, address(sellProvider));
+        VM.deal(address(sellProvider), 100 ether);
         readyBy = block.timestamp + 1 days;
         t1 = block.timestamp + 2 days;
 
         reentrantRecipient = new ReentrantFeeRecipient(vault);
-        _makeOrder(1 ether, 100, address(reentrantRecipient), 1);
-        _makeOrder(2 ether, 50, address(0xFEE2), 2);
-        _makeOrder(0.5 ether, 200, address(0xFEE3), 3);
+        _makeOrder(1 ether, 100, address(reentrantRecipient), 1, false);
+        _makeOrder(2 ether, 50, address(0xFEE2), 2, false);
+        _makeOrder(0.5 ether, 200, address(0xFEE3), 3, false);
+        // SELL ORDERS: the provider is the locker and this harness is the claimer, so the fee is deducted from
+        // the payout rather than added to the deposit.
+        _makeOrder(0.4 ether, 100, address(0xFEE4), 4, true);
+        _makeOrder(0.75 ether, 200, address(0xFEE5), 5, true);
     }
 
-    function _makeOrder(uint256 amount, uint256 feeBps, address feeRecipient, uint256 nonce) private {
+    function _makeOrder(uint256 amount, uint256 feeBps, address feeRecipient, uint256 nonce, bool sell) private {
         Order storage o = orders.push();
-        o.quote = _quote(amount, feeBps, feeRecipient, nonce);
-        (o.sigV, o.sigR, o.sigS) = VM.sign(PROVIDER_KEY, OrderQuote.digest(o.quote, address(factory), block.chainid));
+        o.quote = _quote(amount, feeBps, feeRecipient, nonce, sell);
+        (o.sigV, o.sigR, o.sigS) = VM.sign(
+            sell ? SELL_PROVIDER_KEY : PROVIDER_KEY, OrderQuote.digest(o.quote, address(factory), block.chainid)
+        );
         o.commitLocker = _commit(halfLocker);
         o.predicted = factory.predict(o.quote, o.sigR, o.sigS, o.sigV);
-        o.escrow = NinseiEscrow(
-            payable(factory.createOrderAndFund{value: amount + o.quote.fee}(o.quote, o.sigR, o.sigS, o.sigV))
-        );
+        if (sell) {
+            o.escrow = sellProvider.create{value: amount}(o.quote, o.sigR, o.sigS, o.sigV);
+        } else {
+            o.escrow = NinseiEscrow(
+                payable(factory.createOrderAndFund{value: amount + o.quote.fee}(o.quote, o.sigR, o.sigS, o.sigV))
+            );
+        }
         o.termsHash = o.escrow.termsHash();
     }
 
-    function _quote(uint256 amount, uint256 feeBps, address feeRecipient, uint256 nonce)
+    function _quote(uint256 amount, uint256 feeBps, address feeRecipient, uint256 nonce, bool sell)
         private
         view
         returns (OrderQuote.Quote memory)
     {
         return OrderQuote.Quote({
-            provider: provider,
-            quoteKey: provider,
+            provider: sell ? address(sellProvider) : provider,
+            quoteKey: sell ? sellQuoteKey : provider,
             registry: address(registry),
             cashier: address(vault),
-            locker: address(this),
-            claimer: provider,
+            locker: sell ? address(sellProvider) : address(this),
+            claimer: sell ? address(this) : provider,
             amount: amount,
             readyBy: uint64(readyBy),
             t1: uint64(t1),
@@ -184,6 +225,7 @@ contract MultiOrderFuzzHarness {
         _warp(time);
         bool expected = _open(i) && !orders[i].escrow.ready() && block.timestamp < readyBy;
         bool succeeded;
+        VM.prank(orders[i].quote.locker);
         try orders[i].escrow.markReady() {
             succeeded = true;
         } catch {}
@@ -191,12 +233,28 @@ contract MultiOrderFuzzHarness {
     }
 
     function claimAction(uint256 i, uint8 time) external {
-        i = i % orders.length;
+        _claim(i % orders.length, time);
+    }
+
+    /// @dev A direct sell claim makes the payout property reachable even when the fuzzer never selects the sell
+    /// order, and gives the mutation run a deterministic call site.
+    function claimFirstSellAction(uint8 time) external {
+        _claim(3, time);
+    }
+
+    function _claim(uint256 i, uint8 time) private {
         _warp(time);
         bool expected = _open(i) && (orders[i].escrow.ready() || block.timestamp >= readyBy) && block.timestamp < t1;
         bool succeeded;
+        // A sell pays this harness directly because the harness is its claimer. Measure that transfer: the
+        // buy orders pay the provider and the harness receives only the tip, so they are not comparable here.
+        uint256 beforeBalance = address(this).balance;
         try orders[i].escrow.claim(halfClaimer) {
             succeeded = true;
+            if (orders[i].quote.claimer != orders[i].quote.provider) {
+                uint256 paid = address(this).balance - beforeBalance;
+                if (paid != orders[i].quote.amount - orders[i].quote.fee) sellPayoutsExact = false;
+            }
         } catch {}
         _expect(expected, succeeded);
         if (orders[i].escrow.claimed()) orders[i].claimed = true;
@@ -218,7 +276,7 @@ contract MultiOrderFuzzHarness {
         _warp(time);
         bool expected = _open(i) && !orders[i].escrow.ready();
         bool succeeded;
-        VM.prank(provider);
+        VM.prank(orders[i].quote.claimer);
         try orders[i].escrow.decline() {
             succeeded = true;
         } catch {}
@@ -263,10 +321,17 @@ contract MultiOrderFuzzHarness {
     function property_open_order_holds_its_deposit() public view returns (bool) {
         for (uint256 i = 0; i < orders.length; i++) {
             (bool funded, bool isClaimed, bool isRefunded, uint256 balance) = orders[i].escrow.status();
-            uint256 deposit = orders[i].quote.amount + orders[i].quote.fee;
+            uint256 deposit = orders[i].quote.claimer == orders[i].quote.provider
+                ? orders[i].quote.amount + orders[i].quote.fee
+                : orders[i].quote.amount;
             if (funded && !isClaimed && !isRefunded && balance != deposit) return false;
         }
         return true;
+    }
+
+    /// @notice A sell pays its claimer exactly `amount - fee`; the fee is never left in the payout.
+    function property_sell_payout_is_net() public view returns (bool) {
+        return sellPayoutsExact;
     }
 
     function property_terms_hash_never_moves() public view returns (bool) {
@@ -332,6 +397,10 @@ contract MultiOrderFuzzHarness {
 
     function echidna_open_order_holds_its_deposit() external view returns (bool) {
         return property_open_order_holds_its_deposit();
+    }
+
+    function echidna_sell_payout_is_net() external view returns (bool) {
+        return property_sell_payout_is_net();
     }
 
     function echidna_terms_hash_never_moves() external view returns (bool) {

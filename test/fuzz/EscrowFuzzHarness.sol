@@ -96,6 +96,8 @@ contract EscrowFuzzHarness {
     /// @dev Cleared the first time a timed action's outcome disagrees with its window, and never set again: a later
     /// action moves the clock, so the property must keep what an earlier call saw.
     bool public windowsExact = true;
+    /// @dev Set if a claim with a wrong half closes an open order.
+    bool public badHalfClosed = false;
     bool public rejectRefund;
     bool public badTermsRan;
     bool public badTermsExpected;
@@ -232,6 +234,14 @@ contract EscrowFuzzHarness {
         _expect(expected, succeeded);
     }
 
+    /// @dev A wrong half must never close an order, even when the claim window is open.
+    function claimBadHalfAction(uint8 time) external {
+        bool wasOpen = _open();
+        _warp(time);
+        try escrow.claim(bytes32(uint256(0xBAD))) {} catch {}
+        if (wasOpen && !_open()) badHalfClosed = true;
+    }
+
     /// @dev The locker's half returns the whole balance before `readyBy` while there is no mark, or from `t1`.
     function refundAction(uint8 time) external {
         _warp(time);
@@ -347,6 +357,11 @@ contract EscrowFuzzHarness {
         return !(escrow.claimed() && escrow.refunded());
     }
 
+    /// @notice A wrong half never closes an order.
+    function echidna_bad_half_never_closes() public view returns (bool) {
+        return !badHalfClosed;
+    }
+
     /// @notice The BadTerms fuzz action actually reached BadTerms, not an earlier refusal such as BadCashier.
     function echidna_bad_terms_is_exact() public view returns (bool) {
         return !badTermsRan || badTermsExpected;
@@ -436,6 +451,10 @@ contract EscrowFuzzHarness {
 
     function property_outcomes_are_exclusive() external view returns (bool) {
         return echidna_outcomes_are_exclusive();
+    }
+
+    function property_bad_half_never_closes() external view returns (bool) {
+        return echidna_bad_half_never_closes();
     }
 
     function property_bad_terms_is_exact() external view returns (bool) {

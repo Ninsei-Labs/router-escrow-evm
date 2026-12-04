@@ -3,7 +3,7 @@ pragma solidity ^0.8.24;
 
 import {MultiOrderFuzzHarness} from "./fuzz/MultiOrderFuzzHarness.sol";
 
-/// @title MultiOrderInvariant - three live orders in one factory and one cashier
+/// @title MultiOrderInvariant - live buy and sell orders in one factory and one cashier
 /// @dev The short Foundry campaign runs the same properties as the manual Echidna/Medusa harness. It is the
 /// regression that catches a cross-order leak before the long campaign runs.
 contract MultiOrderInvariantTest {
@@ -32,6 +32,16 @@ contract MultiOrderInvariantTest {
 
     function invariant_open_order_holds_its_deposit() public view {
         require(harness.property_open_order_holds_its_deposit(), "an open order lost or gained ETH");
+    }
+
+    function invariant_sell_payout_is_net() public view {
+        require(harness.property_sell_payout_is_net(), "a sell paid the fee to its claimer");
+    }
+
+    function testSellClaimPaysNetOfFee() public {
+        harness.claimFirstSellAction(5);
+        require(harness.property_windows_are_exact(), "the sell claim did not follow its window");
+        require(harness.property_sell_payout_is_net(), "a sell paid the fee to its claimer");
     }
 
     function invariant_terms_hash_never_moves() public view {
