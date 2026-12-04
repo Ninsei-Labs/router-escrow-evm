@@ -90,6 +90,7 @@ contract MultiOrderFuzzHarness {
     bytes32 public halfLocker = keccak256("multi fuzz locker half");
     uint256 public readyBy;
     uint256 public t1;
+    uint256 public setUpBalance;
 
     Order[] private orders;
 
@@ -117,6 +118,16 @@ contract MultiOrderFuzzHarness {
         // the payout rather than added to the deposit.
         _makeOrder(0.4 ether, 100, address(0xFEE4), 4, true);
         _makeOrder(0.75 ether, 200, address(0xFEE5), 5, true);
+        setUpBalance = _totalBalance();
+    }
+
+    function _totalBalance() private view returns (uint256 total) {
+        total = address(this).balance + provider.balance + address(sellProvider).balance;
+        for (uint256 i = 0; i < orders.length; i++) {
+            total += address(orders[i].escrow).balance;
+            total += orders[i].quote.feeRecipient.balance;
+            total += vault.balanceOf(orders[i].quote.feeRecipient);
+        }
     }
 
     function _makeOrder(uint256 amount, uint256 feeBps, address feeRecipient, uint256 nonce, bool sell) private {
@@ -334,6 +345,11 @@ contract MultiOrderFuzzHarness {
         return sellPayoutsExact;
     }
 
+    /// @notice No ETH is created or destroyed across the buy and sell orders.
+    function property_eth_is_conserved() public view returns (bool) {
+        return _totalBalance() == setUpBalance;
+    }
+
     function property_terms_hash_never_moves() public view returns (bool) {
         for (uint256 i = 0; i < orders.length; i++) {
             if (orders[i].escrow.termsHash() != orders[i].termsHash) return false;
@@ -401,6 +417,10 @@ contract MultiOrderFuzzHarness {
 
     function echidna_sell_payout_is_net() external view returns (bool) {
         return property_sell_payout_is_net();
+    }
+
+    function echidna_eth_is_conserved() external view returns (bool) {
+        return property_eth_is_conserved();
     }
 
     function echidna_terms_hash_never_moves() external view returns (bool) {

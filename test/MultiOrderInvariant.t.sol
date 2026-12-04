@@ -38,6 +38,10 @@ contract MultiOrderInvariantTest {
         require(harness.property_sell_payout_is_net(), "a sell paid the fee to its claimer");
     }
 
+    function invariant_eth_is_conserved() public view {
+        require(harness.property_eth_is_conserved(), "ETH created or destroyed");
+    }
+
     function testSellClaimPaysNetOfFee() public {
         harness.claimFirstSellAction(5);
         require(harness.property_windows_are_exact(), "the sell claim did not follow its window");

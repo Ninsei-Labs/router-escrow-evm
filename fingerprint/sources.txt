@@ -8,9 +8,9 @@ mvp/contracts/script/TestOrder.s.sol c5621d93c27591f1fed90269370af41baab0b445
 mvp/contracts/test/DeploymentFork.t.sol 277ca3b178301f594c83d6d3873f0dd4fd9e945b
 mvp/contracts/test/EscrowInvariant.t.sol ceb5b1e8399f0c4a6dd0486a8e42754c801c28cb
 mvp/contracts/test/FeDifferential.t.sol 437042806c1d2bd84dddc872900caf852ae9f5b0
-mvp/contracts/test/MultiOrderInvariant.t.sol 3ca8da15d48408bb21a599c6e32fadcdd886f858
+mvp/contracts/test/MultiOrderInvariant.t.sol ae6a777e8e7f19f034876a4cc9b7316f30b16ffd
 mvp/contracts/test/NinseiEscrow.t.sol 73aacf63760ede387eb6fe63d170b3e0f002962e
 mvp/contracts/test/NinseiMakerRegistry.t.sol 5024e17083faae857637852c56ef44dd0fa7afa4
 mvp/contracts/test/fuzz/EscrowFuzzHarness.sol 90da51b28b23cd64ce3aed196e61d87b329ca1b5
-mvp/contracts/test/fuzz/MultiOrderFuzzHarness.sol c204114758719d951545f721f820437d7deaac31
+mvp/contracts/test/fuzz/MultiOrderFuzzHarness.sol f6d683c4e4d269dcc988258fb7687b9d2ca55c17
 mvp/contracts/test/helpers/ReentrantFeeRecipient.sol 28c5226f28e0bcb170298195958a01424dbaa1ce
