@@ -29,6 +29,10 @@ contract EscrowInvariantTest {
         require(harness.echidna_outcomes_are_exclusive(), "claimed and refunded at once");
     }
 
+    function invariant_bad_half_never_closes() public view {
+        require(harness.echidna_bad_half_never_closes(), "a wrong half closed an order");
+    }
+
     function invariant_closed_order_is_empty() public view {
         require(harness.echidna_closed_order_is_empty(), "a closed order kept ETH");
     }
@@ -55,5 +59,17 @@ contract EscrowInvariantTest {
 
     function invariant_bad_terms_is_exact() public view {
         require(harness.echidna_bad_terms_is_exact(), "BadTerms action stopped at an earlier refusal");
+    }
+
+    function invariant_bad_signature_is_exact() public view {
+        require(harness.echidna_bad_signature_is_exact(), "a wrong signature created an order");
+    }
+
+    function invariant_salt_reuse_is_exact() public view {
+        require(harness.echidna_salt_reuse_is_exact(), "a repeated salt created a second order");
+    }
+
+    function invariant_direct_initialize_is_exact() public view {
+        require(harness.echidna_direct_initialize_is_exact(), "the implementation accepted initialize");
     }
 }

@@ -70,6 +70,14 @@ A test is worth having when it fails on the mistake it is there to catch. Every 
 - A flaky test is fixed, or moved out of the blocking run under a marker that names its issue. A scheduled job
   keeps running it and reports each failure. No test leaves the blocking run without an issue and an owner.
 
+## Coverage
+
+`forge coverage` does not compile this tree. With `via_ir` enabled, the 26-field `OrderTerms` event in `initialize`
+hits `stack too deep`, with or without `--ir-minimum`; that is a tool limitation, not a failing test. The executable
+coverage signal is the fuzzer lcov consumed by `tools/check-fuzz-coverage.mjs`. A refactor of `initialize` only to
+make coverage run is not justified before a release: it changes the production bytecode and every derived address.
+If coverage becomes a release gate, make that refactor in a separate bytecode-moving change.
+
 ## Randomness and forks
 
 - A test with random inputs, orders or seeds prints the seed when it fails and reads the seed back from an
