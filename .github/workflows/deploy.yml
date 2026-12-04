@@ -285,6 +285,32 @@ jobs:
             }
             console.log("DEPLOY_PR_TOKEN can read and write Ninsei-Labs/sdk");
           ' "$RUNNER_TEMP/sdk-repository.json"
+          # THE USER ROLE IS NOT THE TOKEN SCOPE. `permissions.push` describes the account, not the PAT. Probe
+          # the two writes the pin PR needs: an unreferenced blob (Contents: write) and a deliberately invalid
+          # pull request (Pull requests: write; 422 is the expected answer, 403 means the permission is absent).
+          blob_code=$(curl -sS -o "$RUNNER_TEMP/sdk-blob.json" -w '%{http_code}' -X POST \
+            -H "Authorization: Bearer $TOKEN" -H "Accept: application/vnd.github+json" \
+            -H "Content-Type: application/json" \
+            "https://api.github.com/repos/Ninsei-Labs/sdk/git/blobs" \
+            -d '{"content":"","encoding":"utf-8"}')
+          if [ "$blob_code" != "201" ]; then
+            echo "::error::DEPLOY_PR_TOKEN cannot write contents to Ninsei-Labs/sdk (HTTP $blob_code)"
+            exit 1
+          fi
+          pr_code=$(curl -sS -o "$RUNNER_TEMP/sdk-preflight-pr.json" -w '%{http_code}' -X POST \
+            -H "Authorization: Bearer $TOKEN" -H "Accept: application/vnd.github+json" \
+            -H "Content-Type: application/json" \
+            "https://api.github.com/repos/Ninsei-Labs/sdk/pulls" \
+            -d '{"title":"token preflight","head":"__ninsei_token_preflight__","base":"main"}')
+          if [ "$pr_code" = "403" ] || [ "$pr_code" = "401" ]; then
+            echo "::error::DEPLOY_PR_TOKEN cannot open pull requests in Ninsei-Labs/sdk (HTTP $pr_code)"
+            exit 1
+          fi
+          if [ "$pr_code" != "422" ]; then
+            echo "::error::the SDK pull-request preflight answered HTTP $pr_code, expected 422 for a missing ref"
+            exit 1
+          fi
+          echo "DEPLOY_PR_TOKEN can write contents and open pull requests in Ninsei-Labs/sdk"
 
       # THE KEY IS PASSED THROUGH THE ENVIRONMENT, NOT THE COMMAND LINE, and the shell never echoes it: a key in
       # `ps` or in a trace is a leaked key. `--private-key` reads the variable at run time.
