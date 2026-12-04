@@ -210,7 +210,7 @@ close an empty shell that a later deposit could re-open.
 ## Tests
 
 ```bash
-forge test --root mvp/contracts      # the unit suite plus a short invariant campaign
+forge test                           # the unit suite plus a short invariant campaign
 npm run test:contracts               # the same via npm
 npm test                             # will run this too, if forge is in PATH
 ```
