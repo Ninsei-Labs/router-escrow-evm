@@ -1,0 +1,74 @@
+{
+  "schema": 2,
+  "vm": "evm",
+  "network": "arbitrum-sepolia",
+  "caip2": "eip155:421614",
+  "chainRef": "421614",
+  "status": "live",
+  "release": {
+    "tag": "contracts-testnet-2026.12.04",
+    "commit": "8b66dea8c84116dcbd9016c7a18dac9dfcd63542",
+    "toolchain": "0.8.38",
+    "deployedAt": "2026-12-04T15:36:06.370Z"
+  },
+  "anchor": {
+    "kind": "block",
+    "value": "334985675"
+  },
+  "artifacts": {
+    "factory": {
+      "role": "factory",
+      "kind": "contract",
+      "address": "0xa7f6931ab502eed2f33797d29f872324104e149b",
+      "addressFormat": "hex-20",
+      "codeHash": "0x26a50544055c36ac71fba341b5b7d29dae30ce3c615860a6da372da4353ff856",
+      "hashKind": "keccak256",
+      "tx": {
+        "kind": "hash",
+        "value": "0x5a19f7937bf14efa93004c0d38558ed38c24a6d59ffd60bf15d3eb65d7c26aeb"
+      }
+    },
+    "cashier": {
+      "role": "cashier",
+      "kind": "contract",
+      "address": "0xF41E49f90687B6eCCb2CB2887BA9805DE5eE4f3a",
+      "addressFormat": "hex-20",
+      "tx": {
+        "kind": "hash",
+        "value": "0x5a19f7937bf14efa93004c0d38558ed38c24a6d59ffd60bf15d3eb65d7c26aeb"
+      }
+    },
+    "registry": {
+      "role": "registry",
+      "kind": "contract",
+      "address": "0x92191dc3517e15db6468628b1a493576728a9798",
+      "addressFormat": "hex-20",
+      "tx": {
+        "kind": "hash",
+        "value": "0x8f60792dac889008ec5678c6f30790730d278518d512a3b19657829896391adf"
+      }
+    },
+    "implementation": {
+      "role": "implementation",
+      "kind": "contract",
+      "address": "0x0c2d166BedfE69b1895aE6236B9158Eb1Af89fB8",
+      "addressFormat": "hex-20",
+      "codeHash": "0x9715e61fe70c00dee1cc185e9fc0044aacc1bf94a27edf3db463bc9648e1fefb",
+      "hashKind": "keccak256",
+      "tx": {
+        "kind": "hash",
+        "value": "0x5a19f7937bf14efa93004c0d38558ed38c24a6d59ffd60bf15d3eb65d7c26aeb"
+      }
+    }
+  },
+  "transactions": [
+    {
+      "contract": "NinseiEscrowFactory",
+      "address": "0xa7f6931ab502eed2f33797d29f872324104e149b",
+      "tx": {
+        "kind": "hash",
+        "value": "0x5a19f7937bf14efa93004c0d38558ed38c24a6d59ffd60bf15d3eb65d7c26aeb"
+      }
+    }
+  ]
+}
