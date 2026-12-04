@@ -22,10 +22,10 @@ jobs:
     timeout-minutes: 20
     steps:
       - name: Checkout
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Install Foundry v1.10.1
-        uses: foundry-rs/foundry-toolchain@dba66c27052e63476d886f22216e119ba7e615bf # v1
+        uses: foundry-rs/foundry-toolchain@dba66c27052e63476d886f22216e119ba7e615bf # v1.9.2
         with:
           version: v1.10.1
 
@@ -49,21 +49,21 @@ jobs:
     timeout-minutes: 15
     steps:
       - name: Checkout
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       # The fingerprint guard is a plain Node script, so the runner needs Node before Foundry is even
       # relevant.
       - name: Set up Node
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
-          node-version: '22.x'
+          node-version: '24.23.0'
 
       # THE VERSION IS PINNED ON PURPOSE. The input is named `version` in that action's own
-      # action.yml (foundry-rs/foundry-toolchain@dba66c27052e63476d886f22216e119ba7e615bf # v1: "Foundry version to install"); without a pin the
+      # action.yml (foundry-rs/foundry-toolchain@dba66c27052e63476d886f22216e119ba7e615bf # v1.9.2: "Foundry version to install"); without a pin the
       # action installs `stable`, so the build would depend on whatever Foundry shipped that week.
       # v1.10.1 (2026-11-26) is the pinned release for this repository.
       - name: Install Foundry v1.10.1
-        uses: foundry-rs/foundry-toolchain@dba66c27052e63476d886f22216e119ba7e615bf # v1
+        uses: foundry-rs/foundry-toolchain@dba66c27052e63476d886f22216e119ba7e615bf # v1.9.2
         with:
           version: v1.10.1
 
@@ -114,7 +114,7 @@ jobs:
       # per engine and harness keeps the job bounded; the manual deep-fuzz workflow remains the place for a long
       # campaign.
       - name: Set up Python for the fuzz compilers
-        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.12"
 
@@ -141,11 +141,16 @@ jobs:
             medusa fuzz --config "$config" --timeout 60 --corpus-dir "$RUNNER_TEMP/$name-corpus" 2>&1 | tee "$name-report.txt"
           done
 
+      # Echidna uses Slither for source analysis when it is on PATH. Without this install the campaign still runs,
+      # but it silently loses that guidance and prints a warning.
+      - name: Install the Echidna source analyzer
+        run: python -m pip install --disable-pip-version-check slither-analyzer==0.11.6
+
       - name: Install Echidna
         run: |
           set -eu
-          curl -sSL -o echidna.tar.gz https://github.com/crytic/echidna/releases/download/v2.3.3/echidna-2.3.3-x86_64-linux.tar.gz
-          echo "436d26cb5af34c6c525812b857ac53f218c7f6ad07d69495ef88bc4cdc85c764  echidna.tar.gz" | sha256sum -c -
+          curl -sSL -o echidna.tar.gz https://github.com/crytic/echidna/releases/download/v2.4.0/echidna-2.4.0-x86_64-linux.tar.gz
+          echo "a77a90501dd6269e12807156e9d409b160ce0c87fbb36fe323a896a4fb7a2d1d  echidna.tar.gz" | sha256sum -c -
           tar xzf echidna.tar.gz
           sudo install -m 0755 echidna /usr/local/bin/echidna
           echidna --version
