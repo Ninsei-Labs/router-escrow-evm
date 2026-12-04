@@ -382,6 +382,42 @@ jobs:
           CHAIN_ID: ${{ steps.deploy.outputs.chain_id }}
         run: bash tools/record-deploy-manifest.sh
 
+      # THE SDK PIN PR IS A SECOND REPOSITORY, so the same token must be allowed to read and write it. The script
+      # copies the reviewed manifest, runs the SDK's own generator, commits both files and opens a draft PR. Run it
+      # BEFORE the address PR action: that action commits the manifest to its own branch and restores the checkout to
+      # the release commit, so a later step would copy the old manifest and silently do nothing.
+      - name: Open the SDK pin pull request
+        if: github.event_name == 'release' && needs.prepare.outputs.broadcast == 'true'
+        env:
+          SDK_TOKEN: ${{ secrets.DEPLOY_PR_TOKEN }}
+          NETWORK: ${{ needs.prepare.outputs.network }}
+          TAG: ${{ github.event.release.tag_name }}
+        run: bash tools/sync-sdk-pins.sh
+
+      - name: Verify the SDK pin pull request exists
+        if: github.event_name == 'release' && needs.prepare.outputs.broadcast == 'true'
+        env:
+          SDK_TOKEN: ${{ secrets.DEPLOY_PR_TOKEN }}
+          TAG: ${{ github.event.release.tag_name }}
+        run: |
+          set -eu
+          branch="develop/deploy-$(printf '%s' "$TAG" | sed 's/[^A-Za-z0-9._-]/-/g')"
+          code=$(curl -sS -o "$RUNNER_TEMP/sdk-prs.json" -w '%{http_code}' \
+            -H "Authorization: Bearer $SDK_TOKEN" -H "Accept: application/vnd.github+json" \
+            "https://api.github.com/repos/Ninsei-Labs/sdk/pulls?head=Ninsei-Labs:$branch&state=open")
+          if [ "$code" != "200" ]; then
+            echo "::error::cannot list SDK pull requests (HTTP $code)"
+            exit 1
+          fi
+          node -e '
+            const prs = require(process.argv[1]);
+            if (!Array.isArray(prs) || prs.length === 0) {
+              console.error("no open SDK pin pull request for this release");
+              process.exit(1);
+            }
+            console.log("SDK pin pull request: " + prs[0].html_url);
+          ' "$RUNNER_TEMP/sdk-prs.json"
+
       # A PULL REQUEST, NOT A PUSH. The manifest changes what every client trusts; a human reviews it before `main`
       # moves. `DEPLOY_PR_TOKEN` matters here: PRs created with `github.token` do not trigger their own checks.
       - name: Open the address pull request
@@ -396,17 +432,6 @@ jobs:
           title: "ci(deploy): record ${{ needs.prepare.outputs.network }} addresses from ${{ github.event.release.tag_name }}"
           body-path: deployment-addresses.md
           delete-branch: false
-
-      # THE SDK PIN PR IS A SECOND REPOSITORY, so the same token must be allowed to read and write it. The script
-      # copies the reviewed manifest, runs the SDK's own generator, commits both files and opens a draft PR. A
-      # missing or under-scoped token is caught by the preflight above, before any gas is spent.
-      - name: Open the SDK pin pull request
-        if: github.event_name == 'release' && needs.prepare.outputs.broadcast == 'true'
-        env:
-          SDK_TOKEN: ${{ secrets.DEPLOY_PR_TOKEN }}
-          NETWORK: ${{ needs.prepare.outputs.network }}
-          TAG: ${{ github.event.release.tag_name }}
-        run: bash tools/sync-sdk-pins.sh
 
       - name: Keep the addresses
         if: always()
