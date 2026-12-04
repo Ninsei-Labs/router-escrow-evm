@@ -25,7 +25,7 @@ permissions:
   actions: read
 
 env:
-  SEMGREP_VERSION: 1.185.0
+  SEMGREP_VERSION: 1.188.0
   # The registry pack can change without a commit here. Pin the rule source to the upstream commit the baseline
   # was read against; the checkout below uses this exact revision.
   SEMGREP_RULES_SHA: 2e878a89ac7bba1f8435e8a68e3ecb7700096cd5
@@ -38,10 +38,15 @@ jobs:
     timeout-minutes: 20
     steps:
       - name: Checkout
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Set up Node
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '24.23.0'
 
       - name: Install Foundry v1.10.1
-        uses: foundry-rs/foundry-toolchain@dba66c27052e63476d886f22216e119ba7e615bf # v1
+        uses: foundry-rs/foundry-toolchain@dba66c27052e63476d886f22216e119ba7e615bf # v1.9.2
         with:
           version: v1.10.1
 
@@ -49,7 +54,12 @@ jobs:
       # keeps every finding at or above medium from merging while the low and informational layers stay a report.
       - name: Run Slither
         uses: crytic/slither-action@b52cc1cbfee9ca3e8722dd5224299d16c9a6b80f # v0.4.2
+        env:
+          # The action installs Foundry inside its own container; keep that install on the same release as the
+          # repository toolchain instead of the action's default `stable`.
+          FOUNDRYUP_VERSION: v1.10.1
         with:
+          node-version: '24.23.0'
           target: .
           fail-on: medium
           sarif: slither.sarif
@@ -68,14 +78,14 @@ jobs:
       - name: Upload the Slither report
         if: always() && hashFiles('slither.sarif') != ''
         continue-on-error: true
-        uses: github/codeql-action/upload-sarif@915412ff23e8b7659517e607487dbeae018f2934 # v4
+        uses: github/codeql-action/upload-sarif@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
         with:
           sarif_file: slither.sarif
           category: slither
 
       - name: Keep the Slither SARIF
         if: always()
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: slither-sarif
           path: slither.sarif
@@ -88,7 +98,12 @@ jobs:
     timeout-minutes: 15
     steps:
       - name: Checkout
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Set up Node
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '24.23.0'
 
       - name: Install Semgrep
         run: |
@@ -121,7 +136,7 @@ jobs:
 
       - name: Keep the Semgrep report
         if: always()
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: semgrep-report
           path: semgrep-report.json
@@ -134,11 +149,11 @@ jobs:
     timeout-minutes: 10
     steps:
       - name: Checkout
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
-          node-version: '24'
+          node-version: '24.23.0'
 
       - name: Install Solhint 6.2.5
         run: npm install --global solhint@6.2.5
@@ -154,7 +169,7 @@ jobs:
 
       - name: Keep the Solhint report
         if: always()
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: solhint-report
           path: solhint-report.json
