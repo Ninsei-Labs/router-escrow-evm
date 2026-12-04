@@ -4,7 +4,7 @@
 
 - Commit: the tip of `main` when this note is merged.
 - Network: Arbitrum Sepolia (`421614`).
-- Tag: `contracts-testnet-2026.12.03`.
+- Tag: `contracts-testnet-2026.12.04`.
 - Compiler and toolchain: pinned by `foundry.toml` and the release workflows.
 
 ## Changes since `contracts-testnet-2026.11.04`
@@ -14,6 +14,8 @@
 - A factory-only release reuses the network's maker registry; the registry is deployed only for a network without a
   reusable manifest or through the explicit replacement path.
 - The release workflow records the deployment manifest and opens the SDK pin pull request from the reviewed manifest.
+- The release gates use Node 24.23.0, Foundry 1.10.1, Semgrep 1.188.0 and Echidna 2.4.0; the fuzz suite covers
+  both settlement directions, the birth refusals and ETH conservation.
 - Deployment checks, source fingerprinting and the contract test gates are current on the candidate commit.
 
 ## Deliberately outside this release
@@ -40,6 +42,8 @@
 
 - `DEPLOY_PR_TOKEN` can read and write this repository and `Ninsei-Labs/sdk`, including pull requests.
 - The network's RPC secret and verifier key are present in the `contracts-testnet` environment.
+- `ARBITRUM_SEPOLIA_ARCHIVE_RPC_URL` is present if the release run must execute the fork deployment check; without an
+  archive endpoint that check is skipped.
 - The existing `deployments/evm/arbitrum-sepolia.json` passes the reusable-registry preflight.
 - After deployment, the factory address, `cashier()`, `implementation()` and `implementationCodeHash()` match the
   manifest.
