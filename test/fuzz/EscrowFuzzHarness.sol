@@ -71,8 +71,8 @@ contract FuzzBadToken {
 /// cannot be without the signer's key.
 ///
 /// The halves are fixed and their commitments are computed the same way the escrow checks them: the address
-/// of `half.G` through the ecrecover trick. No signature is fuzzed here; the signature path has its own vectors
-/// in the unit tests.
+/// of `half.G` through the ecrecover trick. The quote signature is covered only by `badSignatureAction`, which
+/// proves the wrong-key refusal; the successful signature path has its own vectors in the unit tests.
 contract EscrowFuzzHarness {
     IFuzzVm private constant VM = IFuzzVm(0x7109709ECfa91a80626fF3989D68f67F5b1DD12D);
 
@@ -101,6 +101,12 @@ contract EscrowFuzzHarness {
     bool public rejectRefund;
     bool public badTermsRan;
     bool public badTermsExpected;
+    bool public badSignatureRan;
+    bool public badSignatureExpected;
+    bool public saltReuseRan;
+    bool public saltReuseExpected;
+    bool public directInitializeRan;
+    bool public directInitializeExpected;
 
     bytes32 public halfClaimer = keccak256("nin sei fuzz claimer half");
     bytes32 public halfLocker = keccak256("nin sei fuzz locker half");
@@ -323,6 +329,43 @@ contract EscrowFuzzHarness {
         return address(vault);
     }
 
+    /// @dev A clone whose quote was signed by the wrong key must stop at BadSignature in initialize().
+    function badSignatureAction() external {
+        OrderQuote.Quote memory bad = orderQuote;
+        (uint8 v, bytes32 r, bytes32 s) = VM.sign(0xBAD, OrderQuote.digest(bad, address(this), block.chainid));
+        address target = address(0xBADC0DE);
+        VM.etch(target, _cloneRuntime(bad, r, s, v));
+        try NinseiEscrow(payable(target)).initialize() {
+            badSignatureRan = true;
+            badSignatureExpected = false;
+        } catch (bytes memory reason) {
+            badSignatureRan = true;
+            badSignatureExpected = reason.length >= 4 && bytes4(reason) == NinseiEscrow.BadSignature.selector;
+        }
+    }
+
+    /// @dev The factory's salt reservation is global: a second quote with the same salt must stop at SaltAlreadyUsed.
+    function saltReuseAction() external {
+        try factory.createOrderAndFund{value: 1}(orderQuote, quoteSigR, quoteSigS, quoteSigV) {
+            saltReuseRan = true;
+            saltReuseExpected = false;
+        } catch (bytes memory reason) {
+            saltReuseRan = true;
+            saltReuseExpected = reason.length >= 4 && bytes4(reason) == NinseiEscrowFactory.SaltAlreadyUsed.selector;
+        }
+    }
+
+    /// @dev The implementation itself must refuse initialize with DirectCall, not read its own runtime tail.
+    function directInitializeAction() external {
+        try NinseiEscrow(payable(factory.implementation())).initialize() {
+            directInitializeRan = true;
+            directInitializeExpected = false;
+        } catch (bytes memory reason) {
+            directInitializeRan = true;
+            directInitializeExpected = reason.length >= 4 && bytes4(reason) == NinseiEscrow.DirectCall.selector;
+        }
+    }
+
     /// @dev A signed clone with an empty claimer commitment must stop at BadTerms in initialize(). The action
     /// refreshes the deadlines so a fuzz run that warped far ahead still reaches the term guard, and records whether
     /// the refusal was the named one instead of swallowing every reason.
@@ -360,6 +403,21 @@ contract EscrowFuzzHarness {
     /// @notice A wrong half never closes an order.
     function echidna_bad_half_never_closes() public view returns (bool) {
         return !badHalfClosed;
+    }
+
+    /// @notice A wrong signature never births an order.
+    function echidna_bad_signature_is_exact() public view returns (bool) {
+        return !badSignatureRan || badSignatureExpected;
+    }
+
+    /// @notice A repeated salt never creates a second order.
+    function echidna_salt_reuse_is_exact() public view returns (bool) {
+        return !saltReuseRan || saltReuseExpected;
+    }
+
+    /// @notice The implementation refuses a direct initialize.
+    function echidna_direct_initialize_is_exact() public view returns (bool) {
+        return !directInitializeRan || directInitializeExpected;
     }
 
     /// @notice The BadTerms fuzz action actually reached BadTerms, not an earlier refusal such as BadCashier.
@@ -455,6 +513,18 @@ contract EscrowFuzzHarness {
 
     function property_bad_half_never_closes() external view returns (bool) {
         return echidna_bad_half_never_closes();
+    }
+
+    function property_bad_signature_is_exact() external view returns (bool) {
+        return echidna_bad_signature_is_exact();
+    }
+
+    function property_salt_reuse_is_exact() external view returns (bool) {
+        return echidna_salt_reuse_is_exact();
+    }
+
+    function property_direct_initialize_is_exact() external view returns (bool) {
+        return echidna_direct_initialize_is_exact();
     }
 
     function property_bad_terms_is_exact() external view returns (bool) {
