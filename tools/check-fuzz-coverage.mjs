@@ -24,8 +24,9 @@ for (const action of actions) {
   const pattern = new RegExp(`function\\s+${escaped}\\s*\\(`);
   const start = source.findIndex((line) => pattern.test(line));
   if (start === -1) throw new Error(`no function ${action} in ${sourcePath}`);
-  const bodyStart = source.findIndex((line, index) => index > start && line.includes("{"));
-  if (bodyStart === -1) throw new Error(`no body for ${action}`);
+  // Start the brace scan at the declaration line. A one-line body such as
+  // `function claimAction(...) external { _claim(...); }` must not move the range into the next function.
+  const bodyStart = start;
   let depth = 0;
   let end = bodyStart;
   for (let i = bodyStart; i < source.length; i++) {
@@ -38,7 +39,8 @@ for (const action of actions) {
       break;
     }
   }
-  ranges.set(action, { start: bodyStart + 1, end: end + 1 }); // 1-based line numbers
+  // Include the line after the declaration, but keep a single-line body on its declaration line.
+  ranges.set(action, { start: bodyStart === end ? bodyStart + 1 : bodyStart + 2, end: end + 1 }); // 1-based
 }
 
 const counts = new Map();

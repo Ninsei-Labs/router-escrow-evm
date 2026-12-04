@@ -74,7 +74,13 @@ jobs:
         run: |
           node tools/check-fuzz-coverage.mjs medusa-corpus-multi/coverage/lcov.info \
             test/fuzz/MultiOrderFuzzHarness.sol \
-            markReadyAction claimAction refundAction declineAction withdrawAction
+            markReadyAction claimAction claimFirstSellAction refundAction declineAction withdrawAction
+
+      - name: Every single-order action ran
+        run: |
+          node tools/check-fuzz-coverage.mjs medusa-corpus/coverage/lcov.info \
+            test/fuzz/EscrowFuzzHarness.sol \
+            markReadyAction claimAction claimBadHalfAction refundAction declineAction
 
       - name: Keep the corpus and the reports
         if: always()
