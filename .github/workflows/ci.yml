@@ -73,6 +73,14 @@ jobs:
       - name: forge test
         run: forge test
 
+      # THE MANIFEST IS TESTED AGAINST THE CHAIN, NOT ONLY ITS OWN SHAPE. The test skips when the RPC secret is
+      # unavailable (for example a fork PR); a repository run with an archive RPC pins the release block and compares
+      # the factory, implementation and cashier with `deployments/evm/arbitrum-sepolia.json`.
+      - name: Deployment fork check
+        env:
+          ARBITRUM_SEPOLIA_ARCHIVE_RPC_URL: ${{ secrets.ARBITRUM_SEPOLIA_ARCHIVE_RPC_URL }}
+        run: forge test --match-contract DeploymentForkTest -vv
+
       # HIGH-SEVERITY LINT IS A GATE. Design-level detectors that are always true for this escrow are excluded with
       # their reasons in foundry.toml; a new high-severity finding has to be explained or fixed before merge.
       - name: forge lint
