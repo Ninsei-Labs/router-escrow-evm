@@ -6,36 +6,36 @@
   "chainRef": "421614",
   "status": "live",
   "release": {
-    "tag": "contracts-testnet-2026.12.04",
-    "commit": "8b66dea8c84116dcbd9016c7a18dac9dfcd63542",
+    "tag": "contracts-testnet-2026.12.04-fix",
+    "commit": "40b376be873ca3581d13994ab97b09b9441c5707",
     "toolchain": "0.8.38",
-    "deployedAt": "2026-12-04T15:36:06.370Z"
+    "deployedAt": "2026-12-04T16:05:19.497Z"
   },
   "anchor": {
     "kind": "block",
-    "value": "334985675"
+    "value": "334990793"
   },
   "artifacts": {
     "factory": {
       "role": "factory",
       "kind": "contract",
-      "address": "0xa7f6931ab502eed2f33797d29f872324104e149b",
+      "address": "0xe692b3526f79d85f666af4b506999f78e0e016c9",
       "addressFormat": "hex-20",
       "codeHash": "0x26a50544055c36ac71fba341b5b7d29dae30ce3c615860a6da372da4353ff856",
       "hashKind": "keccak256",
       "tx": {
         "kind": "hash",
-        "value": "0x5a19f7937bf14efa93004c0d38558ed38c24a6d59ffd60bf15d3eb65d7c26aeb"
+        "value": "0xc7342b91228a70e03a969a08e00595bc1c531a6cbd126f27b9596a60c69b1dab"
       }
     },
     "cashier": {
       "role": "cashier",
       "kind": "contract",
-      "address": "0xF41E49f90687B6eCCb2CB2887BA9805DE5eE4f3a",
+      "address": "0x61636D67f14de81Bc01495f8b2A1071EA609BF89",
       "addressFormat": "hex-20",
       "tx": {
         "kind": "hash",
-        "value": "0x5a19f7937bf14efa93004c0d38558ed38c24a6d59ffd60bf15d3eb65d7c26aeb"
+        "value": "0xc7342b91228a70e03a969a08e00595bc1c531a6cbd126f27b9596a60c69b1dab"
       }
     },
     "registry": {
@@ -51,23 +51,23 @@
     "implementation": {
       "role": "implementation",
       "kind": "contract",
-      "address": "0x0c2d166BedfE69b1895aE6236B9158Eb1Af89fB8",
+      "address": "0xb4B3eD2Ff200a35D50dd49020f3D81fD8B6f111d",
       "addressFormat": "hex-20",
       "codeHash": "0x9715e61fe70c00dee1cc185e9fc0044aacc1bf94a27edf3db463bc9648e1fefb",
       "hashKind": "keccak256",
       "tx": {
         "kind": "hash",
-        "value": "0x5a19f7937bf14efa93004c0d38558ed38c24a6d59ffd60bf15d3eb65d7c26aeb"
+        "value": "0xc7342b91228a70e03a969a08e00595bc1c531a6cbd126f27b9596a60c69b1dab"
       }
     }
   },
   "transactions": [
     {
       "contract": "NinseiEscrowFactory",
-      "address": "0xa7f6931ab502eed2f33797d29f872324104e149b",
+      "address": "0xe692b3526f79d85f666af4b506999f78e0e016c9",
       "tx": {
         "kind": "hash",
-        "value": "0x5a19f7937bf14efa93004c0d38558ed38c24a6d59ffd60bf15d3eb65d7c26aeb"
+        "value": "0xc7342b91228a70e03a969a08e00595bc1c531a6cbd126f27b9596a60c69b1dab"
       }
     }
   ]
