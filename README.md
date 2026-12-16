@@ -13,7 +13,7 @@ OrderQuote.sol             the signed quote format v10 in Solidity (EIP-712): di
                            the same field set and domain as in rfq/lib/quoteEip712Spec.mjs and sdk/src/.
 NinseiFeeVault.sol        the fee cashier: WITHOUT an owner, credited PER RECIPIENT (depositFor/withdraw).
                            The fee cannot be sent immediately - a recipient without receive() would break the
-                           claim (doc 52 §13); here the fee is credited and the recipient withdraws it themselves.
+                           claim; here the fee is credited and the recipient withdraws it themselves.
 NinseiMakerRegistry.sol   the maker registry: it answers WHOSE quote key this is (providerOf); delegated
                            keys, instant revocation, a cap of 8; no owner and no stake (#77).
 NinseiEscrowFactory.sol   deploys the escrow at a predictable address (CREATE2) + predict(), the OrderCreated event,
@@ -30,7 +30,7 @@ foundry.toml               src = ".", solc 0.8.38, evm paris (the Arbitrum One o
 
 One side deposits **native ETH**, the other takes it by presenting **their half** of the Monero spend key.
 The half becomes public in the process - and that is exactly what ties the deal to the Monero leg: from the
-two halves the sides assemble the key to the shared address (`.hermes/docs/27-half-release-by-settlement.md`).
+two halves the sides assemble the key to the shared address.
 
 | Function | Who | When | Result |
 |---|---|---|---|
@@ -135,8 +135,7 @@ there first" race of the previous scheme (`t0`/`t1`) is gone.
 Before `readyBy`, a `refund` is open **while no mark is set** (decision of 2026-09-30; there used to be a dead zone
 here). After a mark, the claimer alone may take the ETH until `t1`; the depositor's refund returns at `t1`. This is
 not an oversight but the price of the protection: the contract cannot see Monero, so the claim opens without the
-mark after `readyBy`; otherwise the claimer could take the ETH without sending a single atom of XMR
-(`.hermes/docs/27-half-release-by-settlement.md`).
+mark after `readyBy`; otherwise the claimer could take the ETH without sending a single atom of XMR.
 
 ## Rescuing surplus: why only after closing and why always to the depositor
 
@@ -184,11 +183,10 @@ reentry there is nothing left to transfer (`NothingToRescue`), and in the token 
 
 * **The contract cannot see Monero.** "The second side has locked XMR" is unverifiable for it; there is no oracle here
   and there will not be. The tie of the half to the address is confirmed by a DLEQ proof computed by the side
-  that carries the risk, **before** acting (docs 20 §12, 27 §10, 28); the contract is not an arbiter of the half's
+  that carries the risk, **before** acting; the contract is not an arbiter of the half's
   correctness but a machine of immutable rules.
 * **`refund` requires the depositor's half.** "Anyone" means "anyone with the half": the watchtower does not have it
-  and must not, so the watchtower can see the window open, but only the owner of the half can sign the refund
-  (`.hermes/docs/24-watchtower.md` §1).
+  and must not, so the watchtower can see the window open, but only the owner of the half can sign the refund.
 * **A recipient that does not accept ETH halts settlement.** The transfer is a regular `call` with an
   `ok` check (`:242-243`, `:260-261`); there is no pull scheme. For a smart wallet the requirement "must be able to accept ETH"
   must be checked before creating the order. Covered by `testRefusingRecipientStopsClaim`.
@@ -283,7 +281,7 @@ copy entered the tree; the control run of the unmodified copy is `33 passed; 0 f
 The last row is not a defect but a measurement: without the code check, the address of a precompiled contract
 (SHA-256 answers with 32 bytes while having no code at all) would pass as a "token", and only that check in the test
 tells a working guard from its absence. Earlier mutants (the removed `NotFunded` in `markReady`, a narrowed
-`claim` window, the removed `AlreadyFunded`) were run earlier and recorded in `.hermes/docs/13-escrow-contract.md`.
+`claim` window, the removed `AlreadyFunded`) were run earlier.
 
 ## The deployment order: what counts as success
 
@@ -335,22 +333,21 @@ but not the manifest PR. Set `broadcast: true` and type `deploy-<network>` to se
 1. **DONE 27.09.2026:** the router with the fee was deployed (`0x9f856cd9c14fd9493961473b804039b09a4012ef`,
    height 313597131, rate 30 bps), the source was published on Arbiscan. `termsHash` with the view point
    (`edViewPointLocker`) is on the chain too: the deployed-code comparison said "matches fully" on the `main` build.
-   The procedure - `.hermes/docs/52-fee-router.md`, section 9.
 2. **DEPLOYED 30.09.2026:** `0xEa619bDC78989627093B7830990367B2ECE52CE5`, height 314309038,
    transaction `0x07ddb118c16639785d0055cfb5e28457f33f0c1e8323ea37d421c8abdfcec767`, code 8143 bytes,
    keccak256 `0xccea61496fbaf66a668a08d0ee8566b61dbed0746038e3382a75d897f747bc5e`. All three changes were made:
    `fund()` and `createOrder` were removed, the rate cap was lowered to 300 bps (3%), and the `NotClaimer` declaration was removed.
    Verified by reading the chain: `MAX_FEE_BPS()` = 300, `feeBps()` = 30, there are NO selectors for `fund()` and
-   `createOrder` in the code, while `createOrderAndFund` and `claim` are present. Analysis - `.hermes/docs/55-redeploy-pending.md`.
+   `createOrder` in the code, while `createOrderAndFund` and `claim` are present.
 3. **DEPLOYED 30.09.2026 (a second deployment):** `0xaEB1c0455C76551dcEb2E6B1245B65F0458b0aE8`, height 314323871,
    transaction `0x7a88c0249867b76b11c6cb678e6092fdc19404b51540a64c5fd03f5a32f74826`, code 8223 bytes, keccak256 `0x90f26f641b48a2a630463195d4429b0818d29187563e09711a40811fcf08a0ba`. An **early refund in the dead zone** was added:
    if there is no mark, `refund` is allowed right after `readyBy`. Verified by reading: `check:deployed` at that
    address answers "the code on the chain is this build", that is, the early refund IS ON THE CHAIN. The previous router
-   `0xEa619bDC78989627093B7830990367B2ECE52CE5` (height 314309038) was withdrawn. Analysis - `.hermes/docs/55-redeploy-pending.md`.
+   `0xEa619bDC78989627093B7830990367B2ECE52CE5` (height 314309038) was withdrawn.
 4. **Tests for branches that no longer exist:** the item about "sending the whole balance" is closed by construction -
    the order is born with exactly `amount + fee`, there are no other deposit paths, and a forced transfer is
    covered by a rescue test on an open order.
-5. An adaptor signature in settlement (`.hermes/docs/28-adaptor-note.md`): a garbage half would stop
+5. An adaptor signature in settlement: a garbage half would stop
    settling at all. No decision has been made, there is no code - and it is an OPTION, not a requirement: without it the protection
    rests on the pre-sign checks.
 
