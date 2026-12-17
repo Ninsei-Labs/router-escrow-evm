@@ -5,7 +5,7 @@ mvp/contracts/NinseiMakerRegistry.sol ff011c1f16688cd46bc6040372c334ec18066c6f
 mvp/contracts/OrderQuote.sol dda4ab33c4d5f21ff6ae04b42c09f44f42e6bc9b
 mvp/contracts/script/Deploy.s.sol 9605b7353c71c8fad31a36a04821012cc0188d9a
 mvp/contracts/script/TestOrder.s.sol c5621d93c27591f1fed90269370af41baab0b445
-mvp/contracts/test/DeploymentFork.t.sol 277ca3b178301f594c83d6d3873f0dd4fd9e945b
+mvp/contracts/test/DeploymentFork.t.sol 476803f371f68fcfc9fb51a31bd212301bb6c8b0
 mvp/contracts/test/EscrowInvariant.t.sol 44d9142bf3ede368ff91c3e4293588717df8453e
 mvp/contracts/test/FeDifferential.t.sol 437042806c1d2bd84dddc872900caf852ae9f5b0
 mvp/contracts/test/MultiOrderInvariant.t.sol ae6a777e8e7f19f034876a4cc9b7316f30b16ffd

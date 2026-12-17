@@ -3,10 +3,19 @@ pragma solidity ^0.8.24;
 
 import {NinseiEscrowFactory} from "../NinseiEscrowFactory.sol";
 
+interface IArbSys {
+    function arbBlockNumber() external view returns (uint256);
+}
+
 interface IForkVm {
     function createSelectFork(string calldata url, uint256 blockNumber) external returns (uint256);
     function envOr(string calldata name, string calldata defaultValue) external view returns (string memory);
     function skip(bool skipTest) external;
+    function readFile(string calldata path) external view returns (string memory);
+    function parseJsonAddress(string calldata json, string calldata key) external pure returns (address);
+    function parseJsonString(string calldata json, string calldata key) external pure returns (string memory);
+    function parseJsonBytes32(string calldata json, string calldata key) external pure returns (bytes32);
+    function parseUint(string calldata value) external pure returns (uint256);
 }
 
 /// @title DeploymentForkTest - the published testnet manifest against a pinned chain block
@@ -14,16 +23,8 @@ interface IForkVm {
 /// need an RPC secret to compile the contract suite.
 contract DeploymentForkTest {
     IForkVm private constant VM = IForkVm(0x7109709ECfa91a80626fF3989D68f67F5b1DD12D);
-
-    // deployments/evm/arbitrum-sepolia.json, release contracts-testnet-2026.11.04.
-    uint256 private constant BLOCK = 326005419;
-    address private constant FACTORY = 0x245D3A4ac4b98D713f6C5130B56CD5d550F8cEFe;
-    address private constant CASHIER = 0x40515449159EfbCb5eF5eB9e2E08ba432E150a1C;
-    address private constant REGISTRY = 0x92191Dc3517E15DB6468628b1a493576728A9798;
-    address private constant IMPLEMENTATION = 0xF88658b53FcB965E580638bbFe048E8f587d6D11;
-    bytes32 private constant FACTORY_CODE_HASH = 0x1fdfa1c922f660506243cab4c889aa83e22ce27d818bac9c5e4ecbccbdd04906;
-    bytes32 private constant IMPLEMENTATION_CODE_HASH =
-        0x7020a1017adbb4d4ce4710f7c632d48a5469a6f3076608e77d5675dee125653c;
+    IArbSys private constant ARBSYS = IArbSys(0x0000000000000000000000000000000000000064);
+    string private constant MANIFEST = "deployments/evm/arbitrum-sepolia.json";
 
     function testManifestMatchesPinnedDeployment() public {
         string memory rpcUrl = VM.envOr("ARBITRUM_SEPOLIA_ARCHIVE_RPC_URL", string(""));
@@ -32,20 +33,27 @@ contract DeploymentForkTest {
             return;
         }
 
-        VM.createSelectFork(rpcUrl, BLOCK);
-        require(block.number == BLOCK, "fork moved off the pinned block");
+        string memory json = VM.readFile(MANIFEST);
+        uint256 blockNumber = VM.parseUint(VM.parseJsonString(json, ".anchor.value"));
+        address factoryAddress = VM.parseJsonAddress(json, ".artifacts.factory.address");
+        address cashier = VM.parseJsonAddress(json, ".artifacts.cashier.address");
+        address registry = VM.parseJsonAddress(json, ".artifacts.registry.address");
+        address implementation = VM.parseJsonAddress(json, ".artifacts.implementation.address");
+        bytes32 factoryCodeHash = VM.parseJsonBytes32(json, ".artifacts.factory.codeHash");
+        bytes32 implementationCodeHash = VM.parseJsonBytes32(json, ".artifacts.implementation.codeHash");
 
-        require(FACTORY.codehash == FACTORY_CODE_HASH, "factory code hash differs from the manifest");
-        require(
-            IMPLEMENTATION.codehash == IMPLEMENTATION_CODE_HASH, "implementation code hash differs from the manifest"
-        );
-        require(REGISTRY.code.length != 0, "registry has no code at the pinned block");
+        VM.createSelectFork(rpcUrl, blockNumber);
+        require(ARBSYS.arbBlockNumber() == blockNumber, "fork moved off the pinned block");
 
-        NinseiEscrowFactory factory = NinseiEscrowFactory(FACTORY);
-        require(factory.cashier() == CASHIER, "cashier differs from the manifest");
-        require(factory.implementation() == IMPLEMENTATION, "implementation address differs from the manifest");
+        require(factoryAddress.codehash == factoryCodeHash, "factory code hash differs from the manifest");
+        require(implementation.codehash == implementationCodeHash, "implementation code hash differs from the manifest");
+        require(registry.code.length != 0, "registry has no code at the pinned block");
+
+        NinseiEscrowFactory factory = NinseiEscrowFactory(factoryAddress);
+        require(factory.cashier() == cashier, "cashier differs from the manifest");
+        require(factory.implementation() == implementation, "implementation address differs from the manifest");
         require(
-            factory.implementationCodeHash() == IMPLEMENTATION_CODE_HASH, "factory code hash differs from the manifest"
+            factory.implementationCodeHash() == implementationCodeHash, "factory code hash differs from the manifest"
         );
     }
 }
