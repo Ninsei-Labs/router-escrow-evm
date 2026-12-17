@@ -6,7 +6,7 @@
 
 [profile.default]
 # The differential check reads the Fe compiler's artifacts; keep the filesystem permission narrow and read-only.
-fs_permissions = [{ access = "read", path = "./fe/out" }]
+fs_permissions = [{ access = "read", path = "./fe/out" }, { access = "read", path = "./deployments" }]
 # The contract files sit at the repository root, hence src = ".": the layout adjusts to the repository, not the
 # other way round.
 src = "."
