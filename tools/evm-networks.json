@@ -1,13 +1,11 @@
 {
   "arbitrum-sepolia": {
     "chainId": 421614,
-    "environment": "contracts-testnet",
     "releasePrefix": "contracts-testnet",
     "legacy": true
   },
   "arbitrum": {
     "chainId": 42161,
-    "environment": "contracts-mainnet",
     "releasePrefix": "contracts-mainnet",
     "legacy": true
   }

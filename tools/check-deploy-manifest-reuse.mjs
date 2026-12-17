@@ -1,6 +1,6 @@
 // Prove a factory-only release keeps the network's maker registry.
 //
-// The release workflow passes the previous manifest to tools/deploy-manifest.mjs when the broadcast has no registry
+// record-deploy-manifest.sh passes the previous manifest to deploy-manifest.mjs when the broadcast has no registry
 // CREATE. This check builds both broadcast shapes and reads the manifest the tool wrote: a reuse must keep the old
 // address and its original transaction, a missing prior registry must fail closed, and a registry CREATE must win
 // over the prior manifest because that is the explicit replacement path.
