@@ -8,8 +8,7 @@ pragma solidity 0.8.38;
 /// EIP-712 delegation signed by the provider's wallet; after that, quotes are signed by the delegated key and the
 /// provider sends the transaction. A solo maker uses `quoteKey == provider` and signs quotes with the wallet itself.
 /// The protocol does not call the registry: registry addresses are named in the order conditions, so there can be
-/// any number of registries and anyone can deploy their own. Design analysis -
-/// .hermes/docs/60-maker-registry-and-quotes.md (decisions #76 and #77).
+/// any number of registries and anyone can deploy their own.
 ///
 /// WHAT IS NOT HERE AND WILL NOT BE. No owner, no admin functions, no proxy, no upgrade, no pause, no stake,
 /// no reputation and no global rate. A provider registers themselves and pays their own gas. Selecting makers
