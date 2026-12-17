@@ -26,9 +26,9 @@ interface Vm {
 ///   DEPLOY_REGISTRY=true forge script mvp/contracts/script/Deploy.s.sol \
 ///     --rpc-url <rpc> --account testnet-deployer --sender <address> --broadcast
 ///
-/// AN ORDINARY RELEASE DOES NOT DEPLOY THE REGISTRY. The `deploy` workflow keeps the network's existing registry
-/// and its maker records; it sets `DEPLOY_REGISTRY=true` only when the network has no reusable manifest. A manual
-/// `registry=true` run is the explicit replacement path and needs a record migration.
+/// AN ORDINARY RELEASE DOES NOT DEPLOY THE REGISTRY. It keeps the network's existing registry and its maker
+/// records; `DEPLOY_REGISTRY=true` is for a network that has no reusable manifest. Setting it for any other network
+/// replaces the registry and needs a record migration.
 contract Deploy {
     Vm private constant vm = Vm(address(uint160(uint256(keccak256("hevm cheat code")))));
 
