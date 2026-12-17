@@ -8,7 +8,6 @@ pragma solidity 0.8.38;
 /// reverse direction the XMR has already been sent by then, so the deal collapses on a foreign wallet's
 /// refusal. The cashier accepts ETH ALWAYS, so that branch of refusal does not exist by construction: on
 /// `claim` the fee is CREDITED to the recipient, and they withdraw it themselves, in a separate call.
-/// Analysis - .hermes/docs/52-fee-router.md §13.
 ///
 /// HOW IT DIFFERS FROM THE FORMER CASHIER (the router). That one had an owner who changed the rate and the
 /// roles; here there is NO owner and there cannot be one (decision #76): the cashier is a pure per-recipient
