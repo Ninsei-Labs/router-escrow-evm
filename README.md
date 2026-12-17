@@ -294,18 +294,19 @@ tells a working guard from its absence. Earlier mutants (the removed `NotFunded`
      --rpc-url <rpc> --account <account> --sender <address> --broadcast
    ```
 
-1. A GitHub Release is the deploy trigger (see below). The release workflow runs the security gate first, deploys
-   from the tagged commit, writes `deployments/evm/<network>.json` and opens a pull request with the manifest.
+1. A release is deployed from a commit on `main` and recorded in `deployments/evm/<network>.json` (see below).
 2. The manifest carries the tag, commit, compiler, factory, cashier, registry, implementation, implementation
-   code hash, factory code hash and the factory block. The workflow reads `factory.cashier()` because the vault is
+   code hash, factory code hash and the factory block. `factory.cashier()` is read from the chain because the vault is
    created inside the factory's constructor.
 3. A deployment is declared successful only after the address manifest is merged and the factory's `cashier()`,
    `implementation()` and `implementationCodeHash()` match the manifest. A client checks the same three values.
 
-## Releasing: a tag deploys, a PR records the addresses
+## Releasing: one script deploys, a PR records the addresses
 
-A GitHub Release is the trigger. The tag names the network, and `tools/evm-networks.json` supplies its chain id,
-environment, RPC secret and verifier key:
+No workflow in this repository sends a transaction. A release is deployed with `forge script`, one network at a time,
+from a clean checkout of a commit that is on `main` and whose `ci` and `security` runs are green.
+
+`tools/evm-networks.json` lists the networks and their chain ids. The tag names the network:
 
 | Tag | Network |
 | --- | --- |
@@ -314,19 +315,45 @@ environment, RPC secret and verifier key:
 | legacy `contracts-testnet-*` | Arbitrum Sepolia (421614) |
 | legacy `contracts-mainnet-*` | Arbitrum One (42161) |
 
-Any other tag is ignored by the workflow. The tag must point at a commit that is already on `main`; the prepare
-job refuses anything else. A release deploys one network. The network's environment (`contracts-testnet` or
-`contracts-mainnet`) can require reviewers.
+1. Check the tree, the RPC and the registry before anything is sent. The two chain ids must be equal: an RPC of
+   another network would deploy there.
 
-After a broadcast the workflow writes `deployments/evm/<network>.json` and opens a pull request against `main` with it.
+   ```bash
+   export TAG=<tag> RPC_URL=<rpc>
+   export NETWORK="$(node tools/evm-network.mjs release "$TAG")" COMMIT="$(git rev-parse HEAD)"
+   export CHAIN_ID="$(node tools/evm-network.mjs field "$NETWORK" chainId)"
+   node tools/check-fingerprint.mjs
+   cast chain-id --rpc-url "$RPC_URL"; echo "$CHAIN_ID"
+   node tools/check-reusable-registry.mjs "deployments/evm/$NETWORK.json" "$NETWORK" "$CHAIN_ID"
+   ```
+
+2. Run the script without `--broadcast` first, then with it. `DEPLOY_REGISTRY=true` only for a network that has no
+   manifest yet: a factory release keeps the network's registry and the makers' records in it.
+
+   ```bash
+   forge script script/Deploy.s.sol --rpc-url "$RPC_URL" --account <account> --sender <address> --broadcast
+   ```
+
+3. Write the manifest from the broadcast file and the chain. The previous one is kept in `deployments/archive`.
+
+   ```bash
+   bash tools/record-deploy-manifest.sh
+   ```
+
+4. Open a pull request here with `deployments/`, and the SDK pin pull request with the script. Both are reviewed
+   before they are merged.
+
+   ```bash
+   SDK_TOKEN="$(gh auth token)" bash tools/sync-sdk-pins.sh
+   ```
+
+5. Verify the sources with `forge verify-contract`: the factory, `NinseiEscrow` at `implementation()`,
+   `NinseiFeeVault` at `cashier()`, and the registry if it was deployed.
+6. Publish the GitHub Release with the tag on the deployed commit. It is a record and starts nothing.
+
 The manifest carries the tag, commit, compiler, factory, cashier, registry, implementation, implementation code
 hash, factory code hash, factory block and typed transaction references. It is the source of truth for the node and
-the clients; addresses are not copied by hand. The PR is opened with `DEPLOY_PR_TOKEN` when that secret exists,
-because a PR created with `github.token` does not trigger its own checks. Add the secret with `contents: write` and
-`pull-requests: write`.
-
-A manual `workflow_dispatch` still works for a dry run and for a hand-driven deployment; it produces the artifact
-but not the manifest PR. Set `broadcast: true` and type `deploy-<network>` to send transactions.
+the clients; addresses are not copied by hand.
 
 ## What is next
 

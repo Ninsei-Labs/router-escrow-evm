@@ -2,8 +2,8 @@ name: security
 
 # THREE ANALYZERS, ONE GATE. Slither follows the compiled graph; Semgrep reads source patterns from real exploits;
 # Solhint checks the source for security rules. Slither and Semgrep are the blocking pair; Solhint reports warnings
-# and blocks errors. All three run on every pull request and on main, and the same workflow is called by the deploy
-# job, so a deployment cannot start on a tree the analyzers have not seen.
+# and blocks errors. All three run on every pull request and on main: a release is deployed only from a commit of main
+# whose run is green.
 #
 # `fail-on: medium` on purpose. The lowest levels stay visible in the report/SARIF and in the job log without turning
 # every run red; a medium or high finding blocks. Semgrep's Solidity support is experimental, so its report is read
@@ -17,7 +17,6 @@ on:
   push:
     branches: [main]
   workflow_dispatch:
-  workflow_call:
 
 permissions:
   contents: read

@@ -102,7 +102,7 @@ jobs:
         run: node tools/check-fingerprint.mjs --teeth
 
       # THE MANIFEST IS A CLIENT INPUT. A missing block, a truncated code hash or an untyped transaction must
-      # redden before the release workflow can open a manifest pull request.
+      # redden on the pull request that records a release.
       - name: Deployment manifest
         run: node tools/check-deploy-manifest.mjs --teeth
 

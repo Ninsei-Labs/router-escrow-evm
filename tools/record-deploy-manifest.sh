@@ -2,8 +2,8 @@
 # Record a deployed release as a reviewable manifest.
 #
 # This is the shell half of tools/deploy-manifest.mjs: it reads the Foundry broadcast, the factory state and the
-# factory transaction receipt, then lets the Node tool write the VM-neutral JSON. It runs from the deploy workflow
-# and can be run locally with the same environment variables.
+# factory transaction receipt, then lets the Node tool write the VM-neutral JSON. Run it
+# after the broadcast, with the variables of README.md, "Releasing".
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -17,7 +17,7 @@ cd "$ROOT"
 
 chain="$CHAIN_ID"
 if [ -z "$chain" ]; then
-  echo "::error::the deploy step did not report a chain id"
+  echo "::error::CHAIN_ID is empty"
   exit 1
 fi
 

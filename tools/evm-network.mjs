@@ -1,9 +1,7 @@
 // Resolve the EVM networks this repository can deploy to.
 //
-// One registry, one source for the chain id, the deployment environment and the release prefix. The deploy workflow
-// calls this tool instead of hard-coding `arbitrum` in several steps. RPC and verifier secrets stay environment
-// secrets with their network names; the workflow reads them by static name, never by a computed index. Adding a
-// network means an entry here, its environment secrets, and its branch in the static RPC expression.
+// One registry, one source for the chain id and the release prefix, so no tool and no release step hard-codes a
+// network. Adding a network means an entry here.
 //
 // Usage:
 //   node tools/evm-network.mjs field <network> <field>
@@ -59,7 +57,6 @@ function check() {
     if (chainIds.has(cfg.chainId)) problems.push(`${name}: chainId ${cfg.chainId} is also ${chainIds.get(cfg.chainId)}`);
     chainIds.set(cfg.chainId, name);
     if (!PREFIXES.includes(cfg.releasePrefix)) problems.push(`${name}: bad releasePrefix`);
-    if (typeof cfg.environment !== "string" || !cfg.environment.trim()) problems.push(`${name}: empty environment`);
     if (cfg.legacy === true) {
       const prefix = cfg.releasePrefix;
       if (!new RegExp(`^${prefix}-\\d{4}\\.\\d{2}\\.\\d{2}(?:-|$)`).test(`${prefix}-2026.11.04`)) {

@@ -1,23 +1,24 @@
 # Deployment manifests
 
-One JSON file per VM and network: `deployments/<vm>/<network>.json`, written by the `deploy` workflow when a
-`contracts-testnet-<network>-*` or `contracts-mainnet-<network>-*` release is published. The legacy
-`contracts-testnet-*` / `contracts-mainnet-*` tags resolve to the Arbitrum entries. One release deploys one network.
+One JSON file per VM and network: `deployments/<vm>/<network>.json`, written by `tools/record-deploy-manifest.sh`
+after a release is deployed (README.md, "Releasing"). A release is tagged `contracts-testnet-<network>-*` or
+`contracts-mainnet-<network>-*`; the legacy `contracts-testnet-*` / `contracts-mainnet-*` tags resolve to the
+Arbitrum entries. One release deploys one network.
 The file is opened as a pull request; it is never pushed straight to `main`. Before the current file is overwritten,
-the workflow copies it to `deployments/archive/<chainId>-<previous-tag>.json`: old orders remain on the old factory,
+the script copies it to `deployments/archive/<chainId>-<previous-tag>.json`: old orders remain on the old factory,
 and a recovery page must still find that address.
 
 A factory release keeps the network's existing maker registry: `artifacts.registry` carries the same address and its
 original deployment transaction, and the broadcast contains no registry CREATE. The registry is deployed only for a
-network with no reusable manifest, or when a manual run explicitly sets `registry=true` to replace it. That manual
-run is not a release and does not write a manifest; record the replacement manifest after migrating maker records.
+network with no reusable manifest, or when `DEPLOY_REGISTRY=true` is set on purpose to replace it. Record the
+replacement manifest after migrating maker records.
 A release with a registry CREATE uses the new registry and its transaction, so replacement is visible in the
 manifest.
 
 The file is the source of truth for the node and the clients. Do not copy addresses from a transaction log into a
 config: read this file.
 
-The release workflow also copies this manifest to `Ninsei-Labs/sdk` and opens a draft pin pull request there. The SDK
+`tools/sync-sdk-pins.sh` copies this manifest to `Ninsei-Labs/sdk` and opens a draft pin pull request there. The SDK
 runs its own generator, so the generated pin module is never edited in this repository.
 
 ```json

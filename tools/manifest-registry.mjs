@@ -1,6 +1,6 @@
 // Read the maker registry a factory-only release should keep.
 //
-// One shape validates the registry in every place that can consume it: the release preflight in deploy.yml, the
+// One shape validates the registry in every place that can consume it: the preflight before a release, the
 // manifest writer after the broadcast, and any local replacement run. A manifest from another network or chain is
 // refused here instead of being copied into a trusted pin set.
 
