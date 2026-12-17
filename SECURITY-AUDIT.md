@@ -204,7 +204,7 @@ seeds, recovery phrases or production RPC credentials.
 ## Boundaries
 
 - The deterministic CI gates remain the only automatic release gate. This process is not a substitute for them.
-- Do not add an MCP server, AI agent or third-party audit orchestrator to the release workflow.
+- Do not add an MCP server, AI agent or third-party audit orchestrator to the release process.
 - Do not copy third-party audit prompts or checklists without a compatible licence and attribution; this document
   is written for this repository.
 - Do not send private source, keys or findings to an external service without an explicit owner decision.
