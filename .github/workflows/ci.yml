@@ -24,10 +24,10 @@ jobs:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      - name: Install Foundry v1.10.1
+      - name: Install Foundry v1.11.0
         uses: foundry-rs/foundry-toolchain@dba66c27052e63476d886f22216e119ba7e615bf # v1.9.2
         with:
-          version: v1.10.1
+          version: v1.11.0
 
       # Fe 26.7.0 is the compiler line the model was written against. The binary is pinned by SHA-256, not only by
       # the release tag: the tag is mutable, the checksum is not.
@@ -56,16 +56,16 @@ jobs:
       - name: Set up Node
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
-          node-version: '24.23.0'
+          node-version: '24.24.0'
 
       # THE VERSION IS PINNED ON PURPOSE. The input is named `version` in that action's own
       # action.yml (foundry-rs/foundry-toolchain@dba66c27052e63476d886f22216e119ba7e615bf # v1.9.2: "Foundry version to install"); without a pin the
       # action installs `stable`, so the build would depend on whatever Foundry shipped that week.
-      # v1.10.1 (2026-11-26) is the pinned release for this repository.
-      - name: Install Foundry v1.10.1
+      # v1.11.0 (2026-12-17) is the pinned release for this repository.
+      - name: Install Foundry v1.11.0
         uses: foundry-rs/foundry-toolchain@dba66c27052e63476d886f22216e119ba7e615bf # v1.9.2
         with:
-          version: v1.10.1
+          version: v1.11.0
 
       - name: forge build
         run: forge build

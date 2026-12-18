@@ -42,12 +42,12 @@ jobs:
       - name: Set up Node
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
-          node-version: '24.23.0'
+          node-version: '24.24.0'
 
-      - name: Install Foundry v1.10.1
+      - name: Install Foundry v1.11.0
         uses: foundry-rs/foundry-toolchain@dba66c27052e63476d886f22216e119ba7e615bf # v1.9.2
         with:
-          version: v1.10.1
+          version: v1.11.0
 
       # THE REPORT IS SARIF, so the findings appear under Security -> Code scanning next to CodeQL. fail-on: medium
       # keeps every finding at or above medium from merging while the low and informational layers stay a report.
@@ -56,9 +56,9 @@ jobs:
         env:
           # The action installs Foundry inside its own container; keep that install on the same release as the
           # repository toolchain instead of the action's default `stable`.
-          FOUNDRYUP_VERSION: v1.10.1
+          FOUNDRYUP_VERSION: v1.11.0
         with:
-          node-version: '24.23.0'
+          node-version: '24.24.0'
           target: .
           fail-on: medium
           sarif: slither.sarif
@@ -102,7 +102,7 @@ jobs:
       - name: Set up Node
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
-          node-version: '24.23.0'
+          node-version: '24.24.0'
 
       - name: Install Semgrep
         run: |
@@ -152,7 +152,7 @@ jobs:
 
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
-          node-version: '24.23.0'
+          node-version: '24.24.0'
 
       - name: Install Solhint 6.2.5
         run: npm install --global solhint@6.2.5
