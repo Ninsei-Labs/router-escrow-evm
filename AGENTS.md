@@ -45,5 +45,5 @@ it before writing or changing a test.
 
 Before a mainnet release, and after any change to a money path, run the manual process in
 [`SECURITY-AUDIT.md`](SECURITY-AUDIT.md). The CI gates remain the blocking layer; the audit is the
-independent human pass, and its report and PoCs stay outside the repository.
+independent pass, and its report and PoCs stay outside the repository.
 

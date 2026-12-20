@@ -2,7 +2,7 @@
 
 This is the manual audit process for a release candidate. It is **not** a pull-request gate and does not replace the
 deterministic checks in `.github/workflows/ci.yml` and `.github/workflows/security.yml`. Those checks are the
-blocking layer; this pass is the human review that looks for bugs the tools cannot name.
+blocking layer; this pass is the review that looks for bugs the tools cannot name. People or AI agents may do it.
 
 Run it for every mainnet release and after any change to a money path. For a testnet release, the release owner may
 scope it down, but a change to claim, refund, decline, fee, tip or initialization makes the full pass the default.
@@ -19,6 +19,10 @@ scope it down, but a change to claim, refund, decline, fee, tip or initializatio
 
 One person may hold several roles only when the repository has no second reviewer available. That exception is
 written in the report; it is never implied.
+
+An AI agent may be the map owner, a reviewer or the skeptic. Each role is then a separate agent that starts without
+the others' context and gets only what this document gives that role. The report names the model of each. The release
+owner is always a person.
 
 ## Inputs and outputs
 
@@ -204,7 +208,8 @@ seeds, recovery phrases or production RPC credentials.
 ## Boundaries
 
 - The deterministic CI gates remain the only automatic release gate. This process is not a substitute for them.
-- Do not add an MCP server, AI agent or third-party audit orchestrator to the release process.
+- An AI agent may review; it never deploys, signs, publishes a release or accepts a risk. Do not add an MCP server or a
+  third-party audit orchestrator to the release process.
 - Do not copy third-party audit prompts or checklists without a compatible licence and attribution; this document
   is written for this repository.
 - Do not send private source, keys or findings to an external service without an explicit owner decision.
