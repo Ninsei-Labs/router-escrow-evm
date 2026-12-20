@@ -10,17 +10,17 @@ NinseiEscrow.sol          one contract = one order: markReady -> claim(bytes32) 
                            CONDITIONS; it holds the required deposit (buy: amount + fee, sell: amount) and on
                            claim pays the claimer while CREDITING the fee to the cashier (NinseiFeeVault).
 OrderQuote.sol             the signed quote format v10 in Solidity (EIP-712): digest and recovery,
-                           the same field set and domain as in rfq/lib/quoteEip712Spec.mjs and sdk/src/.
+                           the same field set and domain as `src/quoteEip712.mjs` in the node and in the SDK.
 NinseiFeeVault.sol        the fee cashier: WITHOUT an owner, credited PER RECIPIENT (depositFor/withdraw).
                            The fee cannot be sent immediately - a recipient without receive() would break the
                            claim; here the fee is credited and the recipient withdraws it themselves.
 NinseiMakerRegistry.sol   the maker registry: it answers WHOSE quote key this is (providerOf); delegated
-                           keys, instant revocation, a cap of 8; no owner and no stake (#77).
+                           keys, instant revocation, a cap of 8; no owner and no stake.
 NinseiEscrowFactory.sol   deploys the escrow at a predictable address (CREATE2) + predict(), the OrderCreated event,
                            and ONE NinseiFeeVault in its constructor. The vault is exposed as `cashier()`; every
                            escrow requires the quote's cashier to equal it. It has NO fee settings - the rate and
                            the recipient are in the signed order conditions, and the registry is an order parameter.
-test/NinseiEscrow.t.sol   escrow tests: quote/registry/fee (both directions)/cashier, the #88 windows,
+test/NinseiEscrow.t.sol   escrow tests: quote/registry/fee (both directions)/cashier, the two windows,
                            boundaries, reentry, rescuing surplus (ETH and tokens), the signature vector
 test/NinseiMakerRegistry.t.sol  registry tests: delegation, revocation, the key cap, rights
 foundry.toml               src = ".", solc 0.8.38, evm paris (the Arbitrum One opcode set), via_ir
@@ -43,8 +43,9 @@ two halves the sides assemble the key to the shared address.
 | `status()` | all | always | funded, claimed, refunded, balance - in one call |
 | `termsHash()` | all | always | one conditions identifier for both sides, including the view point, `fee`, the recipient and `claimTip` |
 
-The roles are symmetric: in a buy the user deposits XMR and the maker takes it; in a sell it is the other way
-round. The contract does not know about this: there is a `locker` (deposited) and a `claimer` (took by half).
+The roles are symmetric: in a buy the user deposits ETH and the maker takes it; in a sell it is the other way
+round. Both follow one path: there is a `locker` (deposited) and a `claimer` (took by half), and the direction only
+decides whether the fee is on top of the amount or inside it.
 The reverse direction is covered by a test with swapped roles; it needs no separate contract.
 
 **The contract has five events.** `HalfRevealed(bytes32 half, bool byClaimer)`, `OrderTerms(...)`,
@@ -75,7 +76,7 @@ versioned contract change and must be coordinated with the SDK and the recovery 
 No owner, no admin functions, no upgrade, no proxy, no oracle, no pause, no way to take the money "by
 decision". The fee EXISTS, but it is not a function or a setting: its rate, value and recipient are signed
 order conditions, carried in the quote and checked at creation (see the fee section below). The two rescue functions (`rescueStrayEth`, `rescueToken`) are **not an
-exception to that rule**: they pay to exactly one address fixed in the constructor
+exception to that rule**: they pay to exactly one address fixed when the order is created
 (`locker`), only after the order is closed, and only what ended up on the contract **besides** the usual
 paths. Neither of them can be aimed at a foreign address or at an open order - that is pinned
 by the tests (see below).
@@ -107,13 +108,14 @@ immediately) a failed swap would cost the depositor 0.3% for nothing, and the re
 Here funding and settlement are the same single transaction that moves the ETH, so atomicity is preserved and the
 fee is withheld only for a completed deal.
 
-Why the FACTORY sets the recipient rather than the order creator: `createOrder` is called by anyone, and with a
-recipient parameter the fee could be zeroed with a single order. The property "no owner and no admin functions"
-is preserved: the fields are immutable and change only together with a new factory deployment.
+Why the recipient comes from the SIGNED QUOTE: neither the factory nor the escrow holds a fee setting, so there is
+nothing to administer and no owner who could change it. Whoever creates the order cannot alter the fee or its
+recipient: the escrow recovers the maker's signature over the whole quote at birth, and another rate, value or
+recipient is another quote that the maker did not sign. The contract does not judge WHO the recipient is: the SDK
+compares it with the recipient the relay publishes before the client funds the order.
 
 **The fee is part of the conditions digest** (`termsHash`): both sides sign the same value, so it cannot be slipped in
-after signing. Hence the control too: `fee` and `feeRecipient` are read from the chain together with the rest of the
-order state (`rfq/chainOrder.mjs`).
+after signing. `fee` and `feeRecipient` are also readable from the chain together with the rest of the order.
 
 **`rescueStrayEth()` does not touch the fee.** The fee is credited in `claim()`; after a claim or refund the
 escrow's ordinary balance is zero. This function returns any balance that arrived separately to the `locker`,
@@ -139,7 +141,7 @@ mark after `readyBy`; otherwise the claimer could take the ETH without sending a
 
 ## Rescuing surplus: why only after closing and why always to the depositor
 
-Money can end up on the escrow **beyond the usual paths**: a forced transfer bypassing `fund`
+Money can end up on the escrow **beyond the usual paths**: a forced transfer bypassing `createOrderAndFund`
 (another contract's `selfdestruct`), an accidental ETH transfer, a token transfer straight to the escrow address.
 The contract has no `receive()`/`fallback()`, so a regular ETH transfer cannot be sent there - but
 ways to bypass the usual path exist, and previously such money stayed on the contract "forever".
@@ -174,10 +176,13 @@ the answer is a refusal** (`TransferFailed`), while an empty answer is not a ref
 `bool` behave). The calls are low-level deliberately: the contract has zero external dependencies, and there is nothing to
 declare an `interface IERC20` with - it was exactly on invented interfaces that the audit caught errors elsewhere.
 
-**Reentry needs no separate protection and has none.** The rescue functions do not change the order
-state at all, the recipient is hard-wired, and the amount (the ETH or token balance) was read before the transfer: by the time of
-reentry there is nothing left to transfer (`NothingToRescue`), and in the token path - even more so. The contract has no
-`nonReentrant` modifier, and here it is not needed on the merits, rather than "not added yet".
+**Reentry needs no separate protection and has none.** The rescue functions do not change the order state at all and
+the recipient is hard-wired. `claim`, `refund` and `decline` close the order before they pay, so a recipient that
+calls back cannot be paid twice. `claim` makes several payments, and a contract that receives the first one can call
+`rescueStrayEth()` while the rest is still in the escrow: that ETH would go to the `locker`, the next payment would
+then lack it, and the WHOLE claim reverts, the rescue included. The order stays open and an ordinary claim still pays
+in full. The contract has no `nonReentrant` modifier, and here it is not needed on the merits, rather than "not added
+yet".
 
 ## Honest limitations - named by the code, not hidden
 
@@ -188,7 +193,7 @@ reentry there is nothing left to transfer (`NothingToRescue`), and in the token 
 * **`refund` requires the depositor's half.** "Anyone" means "anyone with the half": the watchtower does not have it
   and must not, so the watchtower can see the window open, but only the owner of the half can sign the refund.
 * **A recipient that does not accept ETH halts settlement.** The transfer is a regular `call` with an
-  `ok` check (`:242-243`, `:260-261`); there is no pull scheme. For a smart wallet the requirement "must be able to accept ETH"
+  `ok` check; there is no pull scheme. For a smart wallet the requirement "must be able to accept ETH"
   must be checked before creating the order. Covered by `testRefusingRecipientStopsClaim`.
 * **The rescue functions are a last resort, not a working path.** While the order is open they do not help
   at all (by design), and `rescueStrayEth` with no surplus and `rescueToken` with no tokens refuse
@@ -198,8 +203,9 @@ reentry there is nothing left to transfer (`NothingToRescue`), and in the token 
   compares only `termsHash` sees a changed view point. The field still must be used when assembling the Monero
   address; the hash binds it, it does not interpret it.
 * **The contract has bounds on the terms it can check:** `readyBy` must be in the future at birth, `t1 > readyBy`,
-  the fee must equal `amount * feeBps / 10000`, and the tip must fit the payout. It still does not bound the amount
-  itself or the length of the windows; the client holds those (`www/js/evm/escrow.js:orderTerms`, pre-sign guards).
+  the fee must equal `amount * feeBps / 10000`, the tip must fit the payout, and a commitment whose low 160 bits are
+  zero is refused. Only the `v` 27/28 form of a signature is accepted, so one signed quote names one escrow. It still
+  does not bound the amount itself or the length of the windows; the client holds those in its pre-sign guards.
 
 **Creation and funding are one transaction.** There is no `fund()` any more: `createOrderAndFund` deploys the clone
 and sends the exact required value in the same call. An order therefore cannot be funded twice, and a refund cannot
@@ -208,9 +214,9 @@ close an empty shell that a later deposit could re-open.
 ## Tests
 
 ```bash
-forge test                           # the unit suite plus a short invariant campaign
-npm run test:contracts               # the same via npm
-npm test                             # will run this too, if forge is in PATH
+forge test                                                # the unit suite plus a short invariant campaign
+forge test --match-path test/NinseiEscrow.t.sol           # the escrow's unit tests alone
+node tools/check-fingerprint.mjs --teeth                  # the listed sources are the ones on disk
 ```
 
 ### Deep fuzzing: a short gate and a manual long campaign
@@ -256,7 +262,7 @@ refuses to accept ETH, **a deposit into an already closed order is rejected**, a
 factory, the stability of `termsHash`, and nine rescue checks: a refusal on an open order (ETH and
 tokens), ETH and tokens going to the `locker` after `claim` and after `refund`, "nothing to rescue", an address without code
 and `address(0)` for a token, a lying token (`transfer` returned `false`) and a token without `transfer`, plus the
-fee: `amount + fee` in `fund` (and a refusal on `amount` without the fee), the recipient receiving exactly `fee`,
+fee: `amount + fee` at creation (and a refusal on `amount` without the fee), the recipient receiving exactly `fee`,
 the claimer exactly `amount`, the refund returning `amount + fee` IN FULL, `rescueStrayEth` not giving the fee
 to the depositor, the factory rejecting a rate above the cap, and the signed `fee` rounding down (333,333 wei at
 30 bps is 999 wei) and refused with `BadFee` when it disagrees with the rate or has no recipient, with the full
@@ -266,17 +272,18 @@ The tokens for these checks are declared **in the test file itself** (`TestToken
 `TokenWithoutTransfer`) - like the cheat codes, without external libraries.
 
 **A control experiment** (a project rule: a guard counts as verified only if there is a run
-that breaks it). The mutants were run on **copies** of the contract in a temporary directory (`forge 1.8.1`); not a single
-copy entered the tree; the control run of the unmodified copy is `33 passed; 0 failed`:
+that breaks it). The mutants were run on **copies** of the contract in a temporary directory (`forge 1.10.1`,
+`test/NinseiEscrow.t.sol`); not a single copy entered the tree; the control run of the unmodified copy is
+`110 passed; 0 failed`:
 
 | broken in the copy | run | failing tests |
 |---|---|---|
-| removed `if (!claimed && !refunded) revert NotClosed();` in `rescueStrayEth` (`:278`) | `32 passed; 1 failed` | `testRescueRefusedWhileOrderIsOpen` |
-| removed the same in `rescueToken` (`:315`) | `32 passed; 1 failed` | `testTokenRescueRefusedWhileOrderIsOpen` |
-| removed it in **both** paths at once | `31 passed; 2 failed` | both tests above |
-| removed the `token.code.length` check (`:320`) | `32 passed; 1 failed` | `testTokenRescueRejectsNonToken` |
-| removed the `false` check on the token's answer (`:336-337`) | `32 passed; 1 failed` | `testTokenRescueRefusesLyingToken` |
-| removed the `code.length` check **and** the precompiled `0x02` case | `33 passed; 0 failed` | **the mutant survived** - which proves the `0x02` case in the test carries weight |
+| removed `if (!claimed && !refunded) revert NotClosed();` in `rescueStrayEth` | `109 passed; 1 failed` | `testRescueRefusedWhileOrderIsOpen` |
+| removed the same in `rescueToken` | `109 passed; 1 failed` | `testTokenRescueRefusedWhileOrderIsOpen` |
+| removed it in **both** paths at once | `108 passed; 2 failed` | both tests above |
+| removed the `token.code.length` check | `109 passed; 1 failed` | `testTokenRescueRejectsNonToken` |
+| removed the `false` check on the token's answer | `109 passed; 1 failed` | `testTokenRescueRefusesLyingToken` |
+| removed the `code.length` check **and** the precompiled `0x02` case | `110 passed; 0 failed` | **the mutant survived** - which proves the `0x02` case in the test carries weight |
 
 The last row is not a defect but a measurement: without the code check, the address of a precompiled contract
 (SHA-256 answers with 32 bytes while having no code at all) would pass as a "token", and only that check in the test
@@ -357,39 +364,8 @@ the clients; addresses are not copied by hand.
 
 ## What is next
 
-1. **DONE 27.09.2026:** the router with the fee was deployed (`0x9f856cd9c14fd9493961473b804039b09a4012ef`,
-   height 313597131, rate 30 bps), the source was published on Arbiscan. `termsHash` with the view point
-   (`edViewPointLocker`) is on the chain too: the deployed-code comparison said "matches fully" on the `main` build.
-2. **DEPLOYED 30.09.2026:** `0xEa619bDC78989627093B7830990367B2ECE52CE5`, height 314309038,
-   transaction `0x07ddb118c16639785d0055cfb5e28457f33f0c1e8323ea37d421c8abdfcec767`, code 8143 bytes,
-   keccak256 `0xccea61496fbaf66a668a08d0ee8566b61dbed0746038e3382a75d897f747bc5e`. All three changes were made:
-   `fund()` and `createOrder` were removed, the rate cap was lowered to 300 bps (3%), and the `NotClaimer` declaration was removed.
-   Verified by reading the chain: `MAX_FEE_BPS()` = 300, `feeBps()` = 30, there are NO selectors for `fund()` and
-   `createOrder` in the code, while `createOrderAndFund` and `claim` are present.
-3. **DEPLOYED 30.09.2026 (a second deployment):** `0xaEB1c0455C76551dcEb2E6B1245B65F0458b0aE8`, height 314323871,
-   transaction `0x7a88c0249867b76b11c6cb678e6092fdc19404b51540a64c5fd03f5a32f74826`, code 8223 bytes, keccak256 `0x90f26f641b48a2a630463195d4429b0818d29187563e09711a40811fcf08a0ba`. An **early refund in the dead zone** was added:
-   if there is no mark, `refund` is allowed right after `readyBy`. Verified by reading: `check:deployed` at that
-   address answers "the code on the chain is this build", that is, the early refund IS ON THE CHAIN. The previous router
-   `0xEa619bDC78989627093B7830990367B2ECE52CE5` (height 314309038) was withdrawn.
-4. **Tests for branches that no longer exist:** the item about "sending the whole balance" is closed by construction -
-   the order is born with exactly `amount + fee`, there are no other deposit paths, and a forced transfer is
-   covered by a rescue test on an open order.
-5. An adaptor signature in settlement: a garbage half would stop
-   settling at all. No decision has been made, there is no code - and it is an OPTION, not a requirement: without it the protection
-   rests on the pre-sign checks.
+Planned work is in this repository's issues. The addresses in force are in `deployments/evm/<network>.json`, those of
+earlier releases in `deployments/archive`.
 
-6. **DEPLOYED IN `contracts-testnet-2026.11.04` (commit `930366a`).** `createOrderAndFundByDepositor` is gone.
-   The signed depositor fields `commitHalfLocker`, `edPointLocker` and `edViewPointLocker` are part of the order
-   quote, and `createOrderAndFund`/`predict` no longer take them as separate arguments. The factory deploys its one
-   fee vault in the constructor and the escrow requires the quote's `cashier` to equal `factory.cashier()`; another
-   vault is refused even when its runtime code is canonical. One signed quote names one escrow: the escrow accepts
-   only `v` 27/28, so the raw 0/1 form cannot create a second address from the same signature. Birth refuses a
-   commitment whose low 160 bits are zero and an order created after its `readyBy`; a second `markReady` names
-   `AlreadyReady`. The manifest is `deployments/evm/arbitrum-sepolia.json`.
-
-   The escrow also has `decline`: the claimer may close an open order while no XMR has gone out, and the whole
-   balance returns to the `locker`. THE NODE KNOWS THIS FROM ITS OWN RECORD: it writes the txid of its payout
-   together with the signed transaction before relaying and afterwards looks up exactly that txid. No record means
-   no payout was made, and a recorded txid the wallet does not know means neither a decline nor a payment until that
-   same transaction is re-broadcast. A search of the wallet by the deal's Monero address is NOT this rule: a reused
-   address would let a payout for an older deal be mistaken for this one.
+An adaptor signature in settlement is an OPTION without a decision or code: with it a garbage half could not settle at
+all. Without it the protection rests on the checks each side makes before it signs or pays.
