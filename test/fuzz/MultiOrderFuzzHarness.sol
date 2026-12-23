@@ -248,9 +248,11 @@ contract MultiOrderFuzzHarness {
     }
 
     /// @dev A direct sell claim makes the payout property reachable even when the fuzzer never selects the sell
-    /// order, and gives the mutation run a deterministic call site.
+    /// order, and gives the mutation run a deterministic call site. The index comes from the live order count
+    /// instead of a literal: the optimizer folds a constant call away and leaves the line out of the source map,
+    /// so the coverage check sees no executed line even when this action ran.
     function claimFirstSellAction(uint8 time) external {
-        _claim(3, time);
+        _claim(orders.length - 2, time);
     }
 
     function _claim(uint256 i, uint8 time) private {
