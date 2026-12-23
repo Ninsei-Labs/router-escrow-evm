@@ -22,21 +22,52 @@ function selfTest() {
     "        _helper(time);",
     "    }",
     "    function sameLine(uint256 time) external { _helper(time); }",
+    "    function wrapped(",
+    "        uint256 time",
+    "    ) external {",
+    "        _helper(time);",
+    "    }",
+    "    function commented(uint256 time) external {",
+    "        // a closing brace in a comment: } and an opening brace {",
+    "        _helper(time);",
+    "    }",
+    "    function twoStatements(uint256 time) external {",
+    "        uint256 local = time; // a brace in a string: \"}\" stays in the body",
+    "        _helper(local);",
+    "    }",
     "    function _helper(uint256 time) private {",
     "        count = time;",
     "    }",
     "}",
   ].join("\n");
+  const lines = source.split("\n");
+  const lineOf = (needle, from = 0) => {
+    const at = lines.findIndex((line, index) => index >= from && line.includes(needle));
+    if (at < 0) throw new Error("self-test source lost line: " + needle);
+    return at + 1;
+  };
+  const oneLine = lineOf("_helper(time);", lineOf("function oneLine"));
+  const sameLine = lineOf("function sameLine");
+  const wrapped = lineOf("_helper(time);", lineOf("function wrapped"));
+  const commented = lineOf("_helper(time);", lineOf("function commented"));
+  const twoStatements = lineOf("uint256 local = time;", lineOf("function twoStatements"));
+  const helper = lineOf("count = time;");
   const lcovOf = (rows) => ["SF:/tmp/Harness.sol", ...rows.map(([line, count]) => `DA:${line},${count}`),
     "end_of_record"].join("\n");
   const cases = [
-    { name: "one-line body with an executed line passes", rows: [[3, 1]], actions: ["oneLine"], fail: false },
-    { name: "single-line function with an executed declaration line passes", rows: [[5, 1]], actions: ["sameLine"], fail: false },
-    { name: "an action with no executed line fails and is named", rows: [[5, 1], [7, 1]], actions: ["oneLine"],
-      fail: true, mentions: "oneLine" },
-    { name: "a helper line does not make an uncovered action pass", rows: [[5, 1], [7, 1]],
+    { name: "one-line body with an executed line passes", rows: [[oneLine, 1]], actions: ["oneLine"], fail: false },
+    { name: "single-line function with an executed declaration line passes", rows: [[sameLine, 1]],
+      actions: ["sameLine"], fail: false },
+    { name: "multi-line declaration finds the body after the brace", rows: [[wrapped, 1]],
+      actions: ["wrapped"], fail: false },
+    { name: "braces in a comment do not hide the body", rows: [[commented, 1]], actions: ["commented"], fail: false },
+    { name: "braces in a string do not hide the body", rows: [[twoStatements, 1]],
+      actions: ["twoStatements"], fail: false },
+    { name: "an action with no executed line fails and is named", rows: [[sameLine, 1], [helper, 1]],
+      actions: ["oneLine"], fail: true, mentions: "oneLine" },
+    { name: "a helper line does not make an uncovered action pass", rows: [[sameLine, 1], [helper, 1]],
       actions: ["oneLine", "sameLine"], fail: true, mentions: "oneLine" },
-    { name: "a missing function fails and is named", rows: [[3, 1]], actions: ["missingAction"],
+    { name: "a missing function fails and is named", rows: [[oneLine, 1]], actions: ["missingAction"],
       fail: true, mentions: "missingAction" },
   ];
   const problems = [];
@@ -85,23 +116,48 @@ for (const action of actions) {
   const pattern = new RegExp(`function\\s+${escaped}\\s*\\(`);
   const start = source.findIndex((line) => pattern.test(line));
   if (start === -1) throw new Error(`no function ${action} in ${sourcePath}`);
-  // Start the brace scan at the declaration line. A one-line body such as
-  // `function claimAction(...) external { _claim(...); }` must not move the range into the next function.
-  const bodyStart = start;
+  // Scan the function declaration through its closing brace, ignoring comments and string literals so a brace
+  // in either cannot close the body early. A multi-line declaration starts its body after the opening brace; a
+  // one-line body keeps its declaration line, where the compiler records coverage for it.
   let depth = 0;
-  let end = bodyStart;
-  for (let i = bodyStart; i < source.length; i++) {
-    for (const char of source[i]) {
-      if (char === "{") depth++;
-      if (char === "}") depth--;
-    }
-    if (depth === 0) {
-      end = i;
-      break;
+  let open = null;
+  let close = null;
+  let codeAfterOpen = false;
+  let blockComment = false;
+  let finished = false;
+  for (let i = start; i < source.length && !finished; i += 1) {
+    const line = source[i];
+    let quote = null;
+    for (let j = 0; j < line.length; j += 1) {
+      const char = line[j];
+      const next = line[j + 1];
+      if (blockComment) {
+        if (char === "*" && next === "/") { blockComment = false; j += 1; }
+        continue;
+      }
+      if (quote) {
+        if (char === "\\") j += 1;
+        else if (char === quote) quote = null;
+        continue;
+      }
+      if (char === "/" && next === "/") break;
+      if (char === "/" && next === "*") { blockComment = true; j += 1; continue; }
+      if (char === "\"" || char === "'") { quote = char; continue; }
+      if (char === "{") {
+        depth += 1;
+        if (depth === 1 && open === null) { open = i + 1; codeAfterOpen = false; }
+      } else if (char === "}") {
+        if (depth === 0) throw new Error(`unbalanced braces in ${action}`);
+        depth -= 1;
+        if (depth === 0 && open !== null) { close = i + 1; finished = true; break; }
+      } else if (open === i + 1 && depth > 0 && !/\s/.test(char)) {
+        codeAfterOpen = true;
+      }
     }
   }
-  // Include the line after the declaration, but keep a single-line body on its declaration line.
-  ranges.set(action, { start: bodyStart === end ? bodyStart + 1 : bodyStart + 2, end: end + 1 }); // 1-based
+  if (open === null || close === null) throw new Error(`no body for ${action}`);
+  const firstLine = open === close ? open : (codeAfterOpen ? open : open + 1);
+  ranges.set(action, { start: firstLine, end: close });
 }
 
 const counts = new Map();
