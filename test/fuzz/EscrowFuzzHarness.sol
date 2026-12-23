@@ -107,6 +107,8 @@ contract EscrowFuzzHarness {
     bool public saltReuseExpected;
     bool public directInitializeRan;
     bool public directInitializeExpected;
+    bool public reinitializeRan;
+    bool public reinitializeExpected;
 
     bytes32 public halfClaimer = keccak256("nin sei fuzz claimer half");
     bytes32 public halfLocker = keccak256("nin sei fuzz locker half");
@@ -301,10 +303,18 @@ contract EscrowFuzzHarness {
         try escrow.rescueToken(address(strayToken)) {} catch {}
     }
 
-    /// @dev The birth guard: a second initialize must stop at AlreadyInitialized, not at DirectCall.
+    /// @dev The birth guard: a second initialize must stop at AlreadyInitialized, not at DirectCall or WrongAmount.
+    /// Fund the spoofed factory caller so every other birth condition can be met when the guard is missing.
     function reinitializeAction() external {
+        VM.deal(address(factory), deposit);
         VM.prank(address(factory));
-        try escrow.initialize() {} catch {}
+        try escrow.initialize{value: deposit}() {
+            reinitializeRan = true;
+            reinitializeExpected = false;
+        } catch (bytes memory reason) {
+            reinitializeRan = true;
+            reinitializeExpected = reason.length >= 4 && bytes4(reason) == NinseiEscrow.AlreadyInitialized.selector;
+        }
     }
 
     /// @dev A token whose transfer returns false must keep the rescue from looking successful.
@@ -420,6 +430,11 @@ contract EscrowFuzzHarness {
         return !directInitializeRan || directInitializeExpected;
     }
 
+    /// @notice A clone refuses a second initialize with AlreadyInitialized.
+    function echidna_reinitialize_is_exact() public view returns (bool) {
+        return !reinitializeRan || reinitializeExpected;
+    }
+
     /// @notice The BadTerms fuzz action actually reached BadTerms, not an earlier refusal such as BadCashier.
     function echidna_bad_terms_is_exact() public view returns (bool) {
         return !badTermsRan || badTermsExpected;
@@ -525,6 +540,10 @@ contract EscrowFuzzHarness {
 
     function property_direct_initialize_is_exact() external view returns (bool) {
         return echidna_direct_initialize_is_exact();
+    }
+
+    function property_reinitialize_is_exact() external view returns (bool) {
+        return echidna_reinitialize_is_exact();
     }
 
     function property_bad_terms_is_exact() external view returns (bool) {

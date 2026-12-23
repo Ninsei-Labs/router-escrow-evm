@@ -171,7 +171,7 @@ contract NinseiEscrowTest {
     event Declined(address indexed claimer);
 
     /// @dev The provider's (maker's) wallet: also the quote signer in the solo case. The key is the same as in
-    /// tools/check-quote-eip712.mjs, so the vector from there is checked here too.
+    /// the fixed viem-computed signature vector below.
     uint256 private constant PROVIDER_PK = 0x59c6995e998f97a5a0044966f0945389dc9e86dae88c7a8412f4603b6b78690d;
     /// @dev A delegated quote key (another pair, also from the format check).
     uint256 private constant DELEG_PK = 0x8b3a350cf5c34c9194ca85829a2df0ec3153be0318b5e2d3348e872092edffba;
@@ -406,7 +406,7 @@ contract NinseiEscrowTest {
     // 1) THE SIGNATURE VECTOR, COMPUTED BY ANOTHER LIBRARY (viem)
     // =====================================================================================
 
-    /// @dev THE SAME FIXED VECTOR AS IN tools/check-quote-eip712.mjs. Re-computed WHEN THE VALIDITY MOVED TO
+    /// @dev THE FIXED VECTOR COMPUTED BY ANOTHER LIBRARY (viem). Re-computed WHEN THE VALIDITY MOVED TO
     /// SECONDS (validUntil was 1758000000000 ms, became 1758000000 s): the field format itself did not change, but the
     /// digest value depends on the value - so the vector was updated rather than "supposed to stay the same". Here it
     /// checks the CONTRACT formula: the digest must match, and the signature must recover to the wallet address. The
@@ -464,6 +464,7 @@ contract NinseiEscrowTest {
         q.edPointLocker = PT_LOCKER;
         q.edViewPointLocker = PT_VIEW_LOCKER;
         OrderQuote.Quote memory decoy = buyQuote(AMOUNT, 0, FEE_TO);
+        decoy.salt = q.salt; // isolate the locker field from the quote builder's fresh salt
         decoy.commitHalfLocker = q.commitHalfLocker;
         decoy.edPointLocker = keccak256("decoy locker point");
         decoy.edViewPointLocker = q.edViewPointLocker;
@@ -502,6 +503,7 @@ contract NinseiEscrowTest {
     function testXmrAmountIsBoundIntoTheDigest() public {
         OrderQuote.Quote memory q = buyQuote(AMOUNT, 0, FEE_TO);
         OrderQuote.Quote memory other = buyQuote(AMOUNT, 0, FEE_TO);
+        other.salt = q.salt; // isolate xmrAmount from the quote builder's fresh salt
         other.xmrAmount = q.xmrAmount + 1; // one atomic unit apart
         bytes32 d1 = OrderQuote.digest(q, address(this), block.chainid);
         bytes32 d2 = OrderQuote.digest(other, address(this), block.chainid);
@@ -721,10 +723,11 @@ contract NinseiEscrowTest {
     function testLockerAndClaimerMustDiffer() public {
         OrderQuote.Quote memory q =
             mkQuote(providerAddr(), providerAddr(), LOCKER, LOCKER, AMOUNT, 0, FEE_TO, VALID_UNTIL, 4);
-        vm.deal(address(this), AMOUNT);
-        bool fails;
-        fails = !tryCreate(q, commitOf(HALF_LOCKER), AMOUNT);
-        require(fails, "claimer == locker must be rejected");
+        (bytes32 r, bytes32 s, uint8 v) = signFor(q, address(factory));
+        vm.deal(LOCKER, AMOUNT);
+        vm.prank(LOCKER);
+        vm.expectRevert(NinseiEscrow.BadTerms.selector);
+        factory.createOrderAndFund{value: AMOUNT}(q, r, s, v);
     }
 
     /// @dev THE DEPOSIT IS MEASURED WHERE IT NOW LIVES - AT ORDER BIRTH. The amount depends on the
@@ -1745,6 +1748,7 @@ contract NinseiEscrowTest {
                 address(escrow),
                 block.chainid,
                 STRANGER,
+                address(vault),
                 uint16(FEE_BPS),
                 fee,
                 FEE_TO,
@@ -2244,15 +2248,10 @@ contract NinseiEscrowTest {
         NinseiEscrowFactory freshFactory = new NinseiEscrowFactory();
         OrderQuote.Quote memory q = buyQuote(AMOUNT, 0, FEE_TO); // q.locker == LOCKER, while the test deposits
         q.cashier = freshFactory.cashier();
-        (bytes32 r, bytes32 s, uint8 v) = sign(q);
+        (bytes32 r, bytes32 s, uint8 v) = signFor(q, address(freshFactory));
         vm.deal(address(this), AMOUNT);
-        bool fails;
-        try freshFactory.createOrderAndFund{value: AMOUNT}(q, r, s, v) {
-            fails = false;
-        } catch {
-            fails = true;
-        }
-        require(fails, "only the quoted locker may fund the order");
+        vm.expectRevert(NinseiEscrowFactory.NotLocker.selector);
+        freshFactory.createOrderAndFund{value: AMOUNT}(q, r, s, v);
     }
 
     function testFactoryRejectsZeroValue() public {
@@ -2260,14 +2259,9 @@ contract NinseiEscrowTest {
         OrderQuote.Quote memory q = buyQuote(AMOUNT, 0, FEE_TO);
         q.cashier = freshFactory.cashier();
         q.locker = address(this);
-        (bytes32 r, bytes32 s, uint8 v) = sign(q);
-        bool fails;
-        try freshFactory.createOrderAndFund(q, r, s, v) {
-            fails = false;
-        } catch {
-            fails = true;
-        }
-        require(fails, "zero value must be rejected");
+        (bytes32 r, bytes32 s, uint8 v) = signFor(q, address(freshFactory));
+        vm.expectRevert(NinseiEscrowFactory.NothingToFund.selector);
+        freshFactory.createOrderAndFund(q, r, s, v);
     }
 
     function testSameTermsGiveSameAddress() public {
@@ -2705,13 +2699,8 @@ contract NinseiEscrowTest {
         q.salt = keccak256("no-code-impl");
         (bytes32 r, bytes32 s, uint8 v) = signFor(q, address(factory));
         vm.deal(address(this), AMOUNT);
-        bool fails;
-        try factory.createOrderAndFund{value: AMOUNT}(q, r, s, v) {
-            fails = false;
-        } catch {
-            fails = true;
-        }
-        require(fails, "an implementation without code must stop the creation of an order");
+        vm.expectRevert(NinseiEscrowFactory.ImplementationHasNoCode.selector);
+        factory.createOrderAndFund{value: AMOUNT}(q, r, s, v);
     }
 
     /// @dev CORRECTION 2, THE HASH: a factory pointed at a DIFFERENT contract (code present, wrong hash) must
@@ -2723,13 +2712,8 @@ contract NinseiEscrowTest {
         q.salt = keccak256("foreign-impl");
         (bytes32 r, bytes32 s, uint8 v) = signFor(q, address(factory));
         vm.deal(address(this), AMOUNT);
-        bool fails;
-        try factory.createOrderAndFund{value: AMOUNT}(q, r, s, v) {
-            fails = false;
-        } catch {
-            fails = true;
-        }
-        require(fails, "an implementation whose code hash is not the recorded one must refuse");
+        vm.expectRevert(NinseiEscrowFactory.ImplementationCodeMismatch.selector);
+        factory.createOrderAndFund{value: AMOUNT}(q, r, s, v);
     }
 
     /// @dev CORRECTION 2, THE CLIENT'S VIEW: the pair the factory checks is public and self-consistent, and the
@@ -2743,8 +2727,8 @@ contract NinseiEscrowTest {
         require(recorded == keccak256(type(NinseiEscrow).runtimeCode), "the recorded hash must be the canonical one");
     }
 
-    /// @dev THE CLONE IS AN EIP-1167 PROXY WITH THE CONDITIONS IN ITS CODE. 45 bytes of proxy + 25 words of
-    /// conditions = 845 bytes; the locker word sits right after the proxy. This pins the layout the reader uses.
+    /// @dev THE CLONE IS AN EIP-1167 PROXY WITH THE CONDITIONS IN ITS CODE. 45 bytes of proxy + 26 words of
+    /// conditions = 877 bytes; the locker word sits right after the proxy. This pins the layout the reader uses.
     function testCloneIsAProxyWithConditionsInItsCode() public {
         OrderQuote.Quote memory q = buyQuote(AMOUNT, 0, FEE_TO);
         q.locker = address(this);
@@ -2772,6 +2756,12 @@ contract NinseiEscrowTest {
 
     event GasMeasured(string name, uint256 gasUsed);
 
+    // Ceilings keep a gas regression visible. They leave headroom over the pinned compiler's measurement while
+    // turning each benchmark into a test with a pass/fail requirement.
+    uint256 private constant MAX_CREATE_GAS = 500_000;
+    uint256 private constant MAX_MARK_READY_GAS = 50_000;
+    uint256 private constant MAX_CLAIM_GAS = 150_000;
+
     /// @dev GAS OF EXACTLY ONE ORDER: one `createOrderAndFund` per test, so the gas-report row for that function
     /// is one call, not an average over differently-shaped cases.
     function testGasSingleOrderCreation() public {
@@ -2780,7 +2770,12 @@ contract NinseiEscrowTest {
         q.salt = keccak256("gas-single");
         (bytes32 r, bytes32 s, uint8 v) = signFor(q, address(factory));
         vm.deal(address(this), AMOUNT);
-        factory.createOrderAndFund{value: AMOUNT}(q, r, s, v);
+        uint256 g0 = gasleft();
+        NinseiEscrow escrow = NinseiEscrow(payable(factory.createOrderAndFund{value: AMOUNT}(q, r, s, v)));
+        uint256 used = g0 - gasleft();
+        require(used > 0 && used <= MAX_CREATE_GAS, "single order creation exceeded its gas ceiling");
+        (bool funded,,,) = escrow.status();
+        require(funded, "the measured creation must fund the order");
     }
 
     /// @dev THE THREE NUMBERS THE ISSUE ASKS TO COMPARE: createOrderAndFund, markReady, claim - one order, one call each.
@@ -2793,15 +2788,23 @@ contract NinseiEscrowTest {
 
         uint256 g0 = gasleft();
         NinseiEscrow escrow = NinseiEscrow(payable(factory.createOrderAndFund{value: AMOUNT}(q, r, s, v)));
-        emit GasMeasured("createOrderAndFund", g0 - gasleft());
+        uint256 used = g0 - gasleft();
+        emit GasMeasured("createOrderAndFund", used);
+        require(used > 0 && used <= MAX_CREATE_GAS, "createOrderAndFund exceeded its gas ceiling");
 
         g0 = gasleft();
         escrow.markReady();
-        emit GasMeasured("markReady", g0 - gasleft());
+        used = g0 - gasleft();
+        emit GasMeasured("markReady", used);
+        require(used > 0 && used <= MAX_MARK_READY_GAS, "markReady exceeded its gas ceiling");
+        require(escrow.ready(), "the measured markReady must mark the order");
 
         vm.warp(MID);
         g0 = gasleft();
         escrow.claim(HALF_CLAIMER);
-        emit GasMeasured("claim", g0 - gasleft());
+        used = g0 - gasleft();
+        emit GasMeasured("claim", used);
+        require(used > 0 && used <= MAX_CLAIM_GAS, "claim exceeded its gas ceiling");
+        require(escrow.claimed(), "the measured claim must close the order");
     }
 }

@@ -58,10 +58,8 @@ function check() {
     chainIds.set(cfg.chainId, name);
     if (!PREFIXES.includes(cfg.releasePrefix)) problems.push(`${name}: bad releasePrefix`);
     if (cfg.legacy === true) {
-      const prefix = cfg.releasePrefix;
-      if (!new RegExp(`^${prefix}-\\d{4}\\.\\d{2}\\.\\d{2}(?:-|$)`).test(`${prefix}-2026.11.04`)) {
-        problems.push(`${name}: legacy prefix is malformed`);
-      }
+      const legacyTag = `${cfg.releasePrefix}-2026.11.04`;
+      if (resolveRelease(legacyTag) !== name) problems.push(`${name}: legacy release ${legacyTag} does not resolve to it`);
     }
     const sample = `${cfg.releasePrefix}-${name}-2026.11.04`;
     if (resolveRelease(sample) !== name) problems.push(`${name}: release ${sample} does not resolve to it`);

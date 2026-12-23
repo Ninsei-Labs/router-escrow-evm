@@ -184,17 +184,20 @@ if (process.argv.includes("--teeth")) {
   } else {
     const sample = JSON.parse(readFileSync(sampleFile, "utf8"));
     const cases = [
-      ["missing anchor", (m) => { delete m.anchor; }],
-      ["wrong caip2", (m) => { m.caip2 = "eip155:1"; }],
-      ["missing factory code hash", (m) => { delete m.artifacts.factory.codeHash; }],
-      ["untyped transaction", (m) => { m.artifacts.factory.tx = "0xdeadbeef"; }],
-      ["wrong path network", (m) => { m.network = "other-network"; }],
+      ["missing anchor", (m) => { delete m.anchor; }, "anchor is missing"],
+      ["wrong caip2", (m) => { m.caip2 = "eip155:1"; }, "caip2"],
+      ["missing factory code hash", (m) => { delete m.artifacts.factory.codeHash; },
+        "artifacts.factory.codeHash is not a 32-byte hash"],
+      ["untyped transaction", (m) => { m.artifacts.factory.tx = "0xdeadbeef"; },
+        "artifacts.factory.tx is not a typed hash reference"],
+      ["wrong path network", (m) => { m.network = "other-network"; }, "expected deployments/evm/other-network.json"],
     ];
-    for (const [name, mutate] of cases) {
+    for (const [name, mutate, expected] of cases) {
       const copy = structuredClone(sample);
       mutate(copy);
       const problems = validate(copy, name, sampleFile);
-      note(problems.length > 0, `teeth: ${name}`, problems.slice(0, 2).join(" | "));
+      const matched = problems.some((problem) => problem.includes(expected));
+      note(matched, `teeth: ${name}`, problems.slice(0, 2).join(" | "));
     }
   }
 }
