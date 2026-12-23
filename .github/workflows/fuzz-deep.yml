@@ -85,7 +85,7 @@ jobs:
         run: |
           node tools/check-fuzz-coverage.mjs medusa-corpus/coverage/lcov.info \
             test/fuzz/EscrowFuzzHarness.sol \
-            markReadyAction claimAction claimBadHalfAction refundAction declineAction
+            markReadyAction claimAction claimBadHalfAction refundAction declineAction reinitializeAction
 
       - name: Keep the corpus and the reports
         if: always()

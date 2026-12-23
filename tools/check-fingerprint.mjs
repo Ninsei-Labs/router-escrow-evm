@@ -27,9 +27,9 @@
 //
 // Run:  node tools/check-fingerprint.mjs            (checks; exit 1 on any drift)
 //       node tools/check-fingerprint.mjs --teeth    (also proves the guard reddens - breaks a copy)
-import { readFileSync, readdirSync, statSync, mkdirSync, writeFileSync, rmSync } from "node:fs";
+import { cpSync, mkdtempSync, readFileSync, readdirSync, statSync, rmSync, writeFileSync } from "node:fs";
 import { createHash } from "node:crypto";
-import { join, dirname, relative } from "node:path";
+import { join, dirname, relative, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { tmpdir } from "node:os";
 
@@ -38,7 +38,7 @@ const PREFIX = "mvp/contracts/";
 
 // Canonical digests: sha256 of the listing lines, sorted by path, joined with "\n", no trailing newline.
 // SOURCES_DIGEST pins THIS tree: it moves with sources.txt whenever a source changes, and the change is stated here.
-const SOURCES_DIGEST = "b0b2f129bed60b3dd9e325177938f059e067ef6d0b28891fe23d466a13ea6472";
+const SOURCES_DIGEST = "ddfc918fb4dca7ce637db0dfecd8fc26fee7e5d60756b703831bc437ca71a679";
 const SUPPORT_DIGEST = "68ed2d0c6ac7058c78336ffd1ce9e87c655c9c6bfa9ba5960c69dd1ab2a7037b";
 
 const SOURCES_FILE = join(ROOT, "fingerprint", "sources.txt");
@@ -71,82 +71,109 @@ const localPath = (label) => label.startsWith(PREFIX)
   ? label.slice(PREFIX.length)
   : label.startsWith("/") ? label.slice(1) : label;
 
-// Every .sol file in the repository, labelled the way the listing labels them.
-const solFiles = (dir, out = []) => {
+// Every .sol file under a repository root, labelled the way the listing labels them.
+const solFiles = (root, dir = root, out = []) => {
   for (const name of readdirSync(dir)) {
     if (name === ".git" || name === "node_modules" || name === "out" || name === "cache") continue;
     const p = join(dir, name);
-    if (statSync(p).isDirectory()) solFiles(p, out);
-    else if (name.endsWith(".sol")) out.push(PREFIX + relative(ROOT, p).replaceAll("\\", "/"));
+    if (statSync(p).isDirectory()) solFiles(root, p, out);
+    else if (name.endsWith(".sol")) out.push(PREFIX + relative(root, p).replaceAll("\\", "/"));
   }
   return out;
 };
 
-// Read one listing and report drift: blob ids, missing files, digest.
-const audit = (file, entries, expectedDigest, label) => {
+// Inspect one listing against a repository root: blob ids, missing files, digest.
+const inspectListing = (root, entries, expectedDigest) => {
   const missing = [];
   const badBlob = [];
   for (const e of entries) {
     let buf;
-    try { buf = readFileSync(join(ROOT, localPath(e.label))); }
+    try { buf = readFileSync(join(root, localPath(e.label))); }
     catch { missing.push(e.label); continue; }
     const got = gitBlobId(buf);
     if (got !== e.blob) badBlob.push(e.label + " (recorded " + e.blob.slice(0, 12) + ", on disk " + got.slice(0, 12) + ")");
   }
-  check(`${label}: every listed file exists`, missing.length === 0, missing.slice(0, 5).join(", "));
-  check(`${label}: every listed file has the recorded git blob id`, badBlob.length === 0, badBlob.slice(0, 5).join(" | "));
-  const got = digestOf(entries);
-  check(`${label}: canonical digest matches the pinned value`, got === expectedDigest,
-    got === expectedDigest ? got.slice(0, 16) + "..." : `got ${got} , expected ${expectedDigest}`);
+  const digest = digestOf(entries);
+  return { missing, badBlob, digest, digestOk: digest === expectedDigest };
+};
+
+const inspectCompleteness = (root, entries) => {
+  const onDisk = solFiles(root).sort();
+  const listed = entries.map((e) => e.label).sort();
+  return {
+    unlisted: onDisk.filter((p) => !listed.includes(p)),
+    phantom: listed.filter((p) => !onDisk.includes(p)),
+  };
+};
+
+const reportListing = (label, result, expectedDigest) => {
+  check(`${label}: every listed file exists`, result.missing.length === 0, result.missing.slice(0, 5).join(", "));
+  check(`${label}: every listed file has the recorded git blob id`, result.badBlob.length === 0,
+    result.badBlob.slice(0, 5).join(" | "));
+  check(`${label}: canonical digest matches the pinned value`, result.digestOk,
+    result.digestOk ? result.digest.slice(0, 16) + "..." : `got ${result.digest} , expected ${expectedDigest}`);
 };
 
 console.log("=== 1) source listing (all .sol) ===");
 const sources = parseListing(SOURCES_FILE);
-audit(SOURCES_FILE, sources, SOURCES_DIGEST, "sources.txt");
+reportListing("sources.txt", inspectListing(ROOT, sources, SOURCES_DIGEST), SOURCES_DIGEST);
 {
-  const onDisk = solFiles(ROOT).sort();
-  const listed = sources.map((e) => e.label).sort();
-  const unlisted = onDisk.filter((p) => !listed.includes(p));
-  const phantom = listed.filter((p) => !onDisk.includes(p));
+  const { unlisted, phantom } = inspectCompleteness(ROOT, sources);
   check("sources.txt lists every .sol in the repository", unlisted.length === 0, "unlisted: " + unlisted.join(", "));
   check("sources.txt lists no file that does not exist", phantom.length === 0, "not on disk: " + phantom.join(", "));
 }
 
 console.log("=== 2) support listing (foundry.toml, README.md, .gitignore) ===");
-audit(SUPPORT_FILE, parseListing(SUPPORT_FILE), SUPPORT_DIGEST, "support.txt");
+const support = parseListing(SUPPORT_FILE);
+reportListing("support.txt", inspectListing(ROOT, support, SUPPORT_DIGEST), SUPPORT_DIGEST);
 
 // BREAKING RUN: the guard is only trusted once it has been shown to redden. Work on a copy so the
 // real tree is never touched. Three cases: a flipped byte, a deleted file, an added unlisted source.
 if (process.argv.includes("--teeth")) {
   console.log("=== 3) breaking run on a copy ===");
-  const tmp = join(tmpdir(), "contracts-fingerprint-" + Math.random().toString(16).slice(2));
+  const tmpBase = mkdtempSync(join(tmpdir(), "contracts-fingerprint-"));
+  const tmp = join(tmpBase, "tree");
   try {
-    mkdirSync(join(tmp, "fingerprint"), { recursive: true });
-    writeFileSync(join(tmp, "fingerprint", "sources.txt"), readFileSync(SOURCES_FILE));
-    const src = readFileSync(join(ROOT, localPath(sources[0].label)));
-    const written = join(tmp, localPath(sources[0].label));
-    mkdirSync(dirname(written), { recursive: true });
-    writeFileSync(written, src);
+    cpSync(ROOT, tmp, {
+      recursive: true,
+      filter: (src) => {
+        const rel = relative(ROOT, src);
+        if (!rel) return true;
+        return ![".git", "out", "cache", "node_modules"].includes(rel.split(sep)[0]);
+      },
+    });
 
-    const entry = [{ label: sources[0].label, blob: sources[0].blob }];
-    check("control: an untouched copy passes", gitBlobId(readFileSync(written)) === entry[0].blob);
+    const clean = inspectListing(tmp, sources, SOURCES_DIGEST);
+    const cleanComplete = inspectCompleteness(tmp, sources);
+    check("control: an untouched copy passes",
+      clean.missing.length === 0 && clean.badBlob.length === 0 && clean.digestOk
+        && cleanComplete.unlisted.length === 0 && cleanComplete.phantom.length === 0);
 
-    const flipped = Buffer.from(src); flipped[flipped.length - 2] ^= 1;
+    const firstLabel = sources[0].label;
+    const written = join(tmp, localPath(firstLabel));
+    const src = readFileSync(written);
+    const flipped = Buffer.from(src);
+    flipped[flipped.length - 2] ^= 1;
     writeFileSync(written, flipped);
+    const afterFlip = inspectListing(tmp, sources, SOURCES_DIGEST);
     check("breaking run: a single flipped byte reddens",
-      gitBlobId(readFileSync(written)) !== entry[0].blob,
-      gitBlobId(readFileSync(written)) !== entry[0].blob ? "" : "a changed byte was NOT seen");
+      afterFlip.badBlob.some((entry) => entry.startsWith(firstLabel + " ")),
+      afterFlip.badBlob.length ? "" : "a changed byte was NOT seen");
 
+    writeFileSync(written, src);
     rmSync(written, { force: true });
-    let gone = false;
-    try { readFileSync(written); } catch { gone = true; }
-    check("breaking run: a missing file reddens", gone);
+    const afterDelete = inspectListing(tmp, sources, SOURCES_DIGEST);
+    check("breaking run: a missing file reddens", afterDelete.missing.includes(firstLabel),
+      afterDelete.missing.length ? "" : "a deleted file was NOT seen");
 
+    writeFileSync(written, src);
     const added = PREFIX + "NewUnlisted.sol";
     writeFileSync(join(tmp, localPath(added)), "// new source\n");
-    check("breaking run: an added unlisted source reddens", !entry.map((e) => e.label).includes(added));
+    const afterAdd = inspectCompleteness(tmp, sources);
+    check("breaking run: an added unlisted source reddens", afterAdd.unlisted.includes(added),
+      afterAdd.unlisted.includes(added) ? "" : "an added source was NOT seen");
   } finally {
-    rmSync(tmp, { recursive: true, force: true });
+    rmSync(tmpBase, { recursive: true, force: true });
   }
 }
 
