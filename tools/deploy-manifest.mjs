@@ -12,7 +12,7 @@
 //
 // Usage:
 //   node tools/deploy-manifest.mjs --run broadcast/Deploy.s.sol/421614/run-latest.json \
-//     --network arbitrum-sepolia --tag contracts-testnet-2026.10.21 --commit <sha> --compiler 0.8.38 \
+//     --network arbitrum-sepolia --tag contracts-testnet-2026.10.21 --commit <sha> --compiler 0.8.39 \
 //     --implementation 0x... --codehash 0x... --cashier 0x... --factory-codehash 0x... --block 123 \
 //     --out deployments/evm/arbitrum-sepolia.json
 //

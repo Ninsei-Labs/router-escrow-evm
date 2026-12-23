@@ -24,10 +24,10 @@ permissions:
   actions: read
 
 env:
-  SEMGREP_VERSION: 1.188.0
+  SEMGREP_VERSION: 1.190.0
   # The registry pack can change without a commit here. Pin the rule source to the upstream commit the baseline
   # was read against; the checkout below uses this exact revision.
-  SEMGREP_RULES_SHA: 2e878a89ac7bba1f8435e8a68e3ecb7700096cd5
+  SEMGREP_RULES_SHA: 0c62bf6eff3807e931e1105dc8945bff60068803
 
 jobs:
   slither:
