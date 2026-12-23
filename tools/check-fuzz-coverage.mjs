@@ -6,9 +6,70 @@
 //
 // Usage:
 //   node tools/check-fuzz-coverage.mjs <lcov> <source> <action> [<action> ...]
+//   node tools/check-fuzz-coverage.mjs --self-test
 
-import { readFileSync } from "node:fs";
-import { basename } from "node:path";
+import { spawnSync } from "node:child_process";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { basename, join } from "node:path";
+import { fileURLToPath } from "node:url";
+
+function selfTest() {
+  const dir = mkdtempSync(join(tmpdir(), "fuzz-coverage-self-test-"));
+  const source = [
+    "contract Harness {",
+    "    function oneLine(uint256 time) external {",
+    "        _helper(time);",
+    "    }",
+    "    function sameLine(uint256 time) external { _helper(time); }",
+    "    function _helper(uint256 time) private {",
+    "        count = time;",
+    "    }",
+    "}",
+  ].join("\n");
+  const lcovOf = (rows) => ["SF:/tmp/Harness.sol", ...rows.map(([line, count]) => `DA:${line},${count}`),
+    "end_of_record"].join("\n");
+  const cases = [
+    { name: "one-line body with an executed line passes", rows: [[3, 1]], actions: ["oneLine"], fail: false },
+    { name: "single-line function with an executed declaration line passes", rows: [[5, 1]], actions: ["sameLine"], fail: false },
+    { name: "an action with no executed line fails and is named", rows: [[5, 1], [7, 1]], actions: ["oneLine"],
+      fail: true, mentions: "oneLine" },
+    { name: "a helper line does not make an uncovered action pass", rows: [[5, 1], [7, 1]],
+      actions: ["oneLine", "sameLine"], fail: true, mentions: "oneLine" },
+    { name: "a missing function fails and is named", rows: [[3, 1]], actions: ["missingAction"],
+      fail: true, mentions: "missingAction" },
+  ];
+  const problems = [];
+  try {
+    const file = join(dir, "Harness.sol");
+    writeFileSync(file, source);
+    for (const [index, item] of cases.entries()) {
+      const lcov = join(dir, `case-${index}.lcov`);
+      writeFileSync(lcov, lcovOf(item.rows));
+      const result = spawnSync(process.execPath, [fileURLToPath(import.meta.url), lcov, file, ...item.actions], {
+        encoding: "utf8",
+      });
+      const output = String(result.stdout || "") + String(result.stderr || "");
+      const failed = result.status !== 0;
+      if (failed !== item.fail || (item.mentions && !output.includes(item.mentions))) {
+        problems.push(item.name + ": exit " + result.status + " output " + output.trim());
+      } else {
+        console.log("  ok    self-test: " + item.name);
+      }
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+  if (problems.length) {
+    for (const problem of problems) console.error("  FAIL  self-test: " + problem);
+    console.error("FAILED: " + problems.length + " self-test case(s)");
+    process.exit(1);
+  }
+  console.log("self-test: " + cases.length + " cases passed");
+  process.exit(0);
+}
+
+if (process.argv.includes("--self-test")) selfTest();
 
 const [lcovPath, sourcePath, ...actions] = process.argv.slice(2);
 if (!lcovPath || !sourcePath || actions.length === 0) {
