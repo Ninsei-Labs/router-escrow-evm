@@ -72,4 +72,8 @@ contract EscrowInvariantTest {
     function invariant_direct_initialize_is_exact() public view {
         require(harness.echidna_direct_initialize_is_exact(), "the implementation accepted initialize");
     }
+
+    function invariant_reinitialize_is_exact() public view {
+        require(harness.echidna_reinitialize_is_exact(), "a second initialize was not refused as AlreadyInitialized");
+    }
 }
