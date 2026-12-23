@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-pragma solidity 0.8.38;
+pragma solidity 0.8.39;
 
 /// @title NinseiMakerRegistry - an open maker registry answering ONE question: whose quote key is this
 ///

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-pragma solidity 0.8.38;
+pragma solidity 0.8.39;
 
 import {NinseiEscrow} from "./NinseiEscrow.sol";
 import {NinseiFeeVault} from "./NinseiFeeVault.sol";

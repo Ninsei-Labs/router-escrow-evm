@@ -68,7 +68,7 @@ function baseArgs(runPath, outPath) {
     "--network", "arbitrum-sepolia",
     "--tag", "contracts-testnet-2026.11.04",
     "--commit", "a".repeat(40),
-    "--compiler", "0.8.38",
+    "--compiler", "0.8.39",
     "--implementation", IMPLEMENTATION,
     "--codehash", hash("d"),
     "--cashier", CASHIER,

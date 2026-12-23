@@ -85,7 +85,7 @@
 		"platform": "crytic-compile",
 		"platformConfig": {
 			"target": "test/fuzz/EscrowFuzzHarness.sol",
-			"solcVersion": "0.8.38",
+			"solcVersion": "0.8.39",
 			"exportDirectory": "",
 			"args": []
 		}

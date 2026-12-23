@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-pragma solidity 0.8.38;
+pragma solidity 0.8.39;
 
 /// @title OrderQuote - the signed order-quote format (EIP-712), verified ON CHAIN
 ///

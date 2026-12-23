@@ -23,7 +23,7 @@ NinseiEscrowFactory.sol   deploys the escrow at a predictable address (CREATE2) 
 test/NinseiEscrow.t.sol   escrow tests: quote/registry/fee (both directions)/cashier, the two windows,
                            boundaries, reentry, rescuing surplus (ETH and tokens), the signature vector
 test/NinseiMakerRegistry.t.sol  registry tests: delegation, revocation, the key cap, rights
-foundry.toml               src = ".", solc 0.8.38, evm paris (the Arbitrum One opcode set), via_ir
+foundry.toml               src = ".", solc 0.8.39, evm paris (the Arbitrum One opcode set), via_ir
 ```
 
 ## What the contract does
