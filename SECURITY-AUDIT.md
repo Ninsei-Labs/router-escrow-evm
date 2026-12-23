@@ -2,7 +2,7 @@
 
 This is the manual audit process for a release candidate. It is **not** a pull-request gate and does not replace the
 deterministic checks in `.github/workflows/ci.yml` and `.github/workflows/security.yml`. Those checks are the
-blocking layer; this pass is the human review that looks for bugs the tools cannot name.
+blocking layer; this pass is the review that looks for bugs the tools cannot name. People or AI agents may do it.
 
 Run it for every mainnet release and after any change to a money path. For a testnet release, the release owner may
 scope it down, but a change to claim, refund, decline, fee, tip or initialization makes the full pass the default.
@@ -18,7 +18,12 @@ scope it down, but a change to claim, refund, decline, fee, tip or initializatio
 | Release owner | Accepts or rejects the residual risk and records the decision |
 
 One person may hold several roles only when the repository has no second reviewer available. That exception is
-written in the report; it is never implied.
+written in the report; it is never implied, and it applies to people only.
+
+An AI agent may be the map owner, a reviewer or the skeptic. When AI agents fill these roles, each agent fills one
+role, starts without the others' context and gets only what this document gives that role. Reviewer A and Reviewer B
+are different agents, and no agent both proposes and confirms a finding. The report names the actor for each role and
+the model and version of each agent. The release owner is always a person.
 
 ## Inputs and outputs
 
@@ -33,6 +38,8 @@ Outputs, kept **outside** the repository:
 
 - one system map;
 - one findings table;
+- one audit record: the actor for every role (person or agent), the model and version of each agent, and confirmation
+  that each agent had a separate context;
 - one Foundry PoC per Medium or higher finding;
 - the release-owner decision.
 
@@ -79,7 +86,7 @@ disagreement as a candidate finding.
 ## 3. Hunt in independent lanes
 
 Each lane reads the map and the source; it does not read another lane's candidate list. Split the lanes between
-reviewers so the same person does not both propose and confirm a finding.
+reviewers so the same reviewer or agent does not both propose and confirm a finding.
 
 | Lane | What it looks for in Ninsei |
 |---|---|
@@ -188,6 +195,9 @@ The report has five sections in this order:
 Add a static-analysis and fuzz-coverage summary at the end: what each tool read, what it skipped, and which money
 paths were not exercised. Do not reduce the report to "no failures".
 
+The audit record accompanies the report. It names the actor for every role, the model and version of each agent, and
+how the separate contexts were maintained.
+
 ## 8. Checkpoints for a long pass
 
 After each phase, write a small JSON or Markdown checkpoint outside the repository:
@@ -204,10 +214,13 @@ seeds, recovery phrases or production RPC credentials.
 ## Boundaries
 
 - The deterministic CI gates remain the only automatic release gate. This process is not a substitute for them.
-- Do not add an MCP server, AI agent or third-party audit orchestrator to the release process.
+- An AI agent may review; it never deploys, signs, publishes a release or accepts a risk. Do not add an MCP server or a
+  third-party audit orchestrator to the release process.
 - Do not copy third-party audit prompts or checklists without a compatible licence and attribution; this document
   is written for this repository.
-- Do not send private source, keys or findings to an external service without an explicit owner decision.
+- Do not send private source, keys or findings to an external service without an explicit owner decision. A hosted AI
+  model is an external service: the release owner records the chosen provider and environment and the data the agent
+  may receive before it starts. Agents never receive keys, wallet seeds or production RPC credentials.
 - A green CI result is evidence about the checks that ran, not evidence that the code has no security bug.
 
 ## Release-owner checklist
@@ -216,6 +229,7 @@ seeds, recovery phrases or production RPC credentials.
 - [ ] deterministic gates green and their scope recorded;
 - [ ] system map complete;
 - [ ] every lane covered by a named reviewer;
+- [ ] audit record names the actor for every role, the model and version of each agent, and confirms separate contexts;
 - [ ] every candidate challenged on the six dimensions;
 - [ ] independent skeptic pass completed;
 - [ ] Medium+ findings have a PoC or are explicitly `confirmed_unproven`;
