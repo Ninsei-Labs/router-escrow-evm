@@ -775,6 +775,26 @@ contract NinseiEscrowTest {
         require(escrow.ready(), "ready must be set");
     }
 
+    /// @dev A CLAIMER IS NOT A LOCKER on a buy: the provider is the claimer. Letting the claimer mark ready would
+    /// close the ready gate before `readyBy` and let the claimer take the deposit at once. The exact selector keeps
+    /// the refusal tied to `NotLocker`, not to an earlier check.
+    function testMarkReadyRejectsBuyClaimer() public {
+        NinseiEscrow buy = fundedOrder();
+        vm.prank(providerAddr());
+        vm.expectRevert(NinseiEscrow.NotLocker.selector);
+        buy.markReady();
+        require(!buy.ready(), "the buy claimer must not mark ready");
+    }
+
+    /// @dev A CLAIMER IS NOT A LOCKER on a sale: the user is the claimer. Same rule, the other direction.
+    function testMarkReadyRejectsSaleClaimer() public {
+        NinseiEscrow sale = fundedSell(0, FEE_TO);
+        vm.prank(USER);
+        vm.expectRevert(NinseiEscrow.NotLocker.selector);
+        sale.markReady();
+        require(!sale.ready(), "the sale claimer must not mark ready");
+    }
+
     function testClaimWithoutReadyAfterReadyBy() public {
         NinseiEscrow escrow = fundedOrder();
         vm.warp(MID);
@@ -879,9 +899,13 @@ contract NinseiEscrowTest {
         q.claimTip = AMOUNT - fee;
         vm.deal(address(this), AMOUNT);
         require(tryCreate(q, commitOf(HALF_LOCKER), AMOUNT), "a tip equal to the payout must be accepted");
-        q.claimTip = AMOUNT - fee + 1;
+
+        OrderQuote.Quote memory tooHigh = sellQuote(AMOUNT, FEE_BPS, FEE_TO);
+        tooHigh.claimTip = AMOUNT - fee + 1;
         vm.deal(address(this), AMOUNT);
-        require(!tryCreate(q, commitOf(HALF_LOCKER), AMOUNT), "a tip above the fee-adjusted payout must be refused");
+        require(
+            !tryCreate(tooHigh, commitOf(HALF_LOCKER), AMOUNT), "a tip above the fee-adjusted payout must be refused"
+        );
     }
 
     /// @dev THE SUM WITH A FEE. A tip is taken from the payout, not from the gross amount: the claimer receives
