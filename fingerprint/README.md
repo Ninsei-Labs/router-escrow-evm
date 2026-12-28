@@ -4,7 +4,7 @@
 
 | file | what it lists | canonical digest |
 |---|---|---|
-| `sources.txt` | every `.sol` file | `2c1f30d10c3b9f59...` (16 entries) |
+| `sources.txt` | every `.sol` file | `795c31744b38e866...` (20 entries) |
 | `support.txt` | `foundry.toml`, `README.md`, `.gitignore` | `b05e198c7505bd2d...` (3 entries) |
 
 One entry per line: `<path> <git blob id>`, sorted by path. The canonical digest is the sha256 of

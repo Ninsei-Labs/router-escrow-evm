@@ -187,6 +187,71 @@ contract TestToken {
     }
 }
 
+/// @dev A token that re-enters the escrow from its own `transfer`. The escrow is already closed when tokens are
+/// rescued; the callback tries every money path anyway and records whether any of them unexpectedly succeeded.
+contract ReentrantToken {
+    mapping(address => uint256) public balanceOf;
+    NinseiEscrow public target;
+    bool private entered;
+    bool public unexpectedSuccess;
+    uint256 public transferCount;
+
+    function mint(address to, uint256 amount) external {
+        balanceOf[to] += amount;
+    }
+
+    function setTarget(NinseiEscrow target_) external {
+        target = target_;
+    }
+
+    function transfer(address to, uint256 amount) external returns (bool) {
+        if (balanceOf[msg.sender] < amount) return false;
+        balanceOf[msg.sender] -= amount;
+        balanceOf[to] += amount;
+        transferCount += 1;
+        if (!entered && address(target) != address(0)) {
+            entered = true;
+            if (_tryClaim()) unexpectedSuccess = true;
+            if (_tryRefund()) unexpectedSuccess = true;
+            if (_tryStrayEth()) unexpectedSuccess = true;
+            if (_tryRescueToken()) unexpectedSuccess = true;
+        }
+        return true;
+    }
+
+    function _tryClaim() private returns (bool) {
+        try target.claim(bytes32(uint256(0xBAD))) {
+            return true;
+        } catch {
+            return false;
+        }
+    }
+
+    function _tryRefund() private returns (bool) {
+        try target.refund(bytes32(uint256(0xBAD))) {
+            return true;
+        } catch {
+            return false;
+        }
+    }
+
+    function _tryStrayEth() private returns (bool) {
+        try target.rescueStrayEth() {
+            return true;
+        } catch {
+            return false;
+        }
+    }
+
+    function _tryRescueToken() private returns (bool) {
+        try target.rescueToken(address(this)) {
+            return true;
+        } catch {
+            return false;
+        }
+    }
+}
+
 /// @dev A token that LIES: `transfer` answers `false` instead of transferring. The rescue must treat that as a
 /// refusal - otherwise it would declare success while sending nothing.
 contract LyingToken {
@@ -2165,6 +2230,25 @@ contract NinseiEscrowTest {
         vm.warp(T1);
         escrow.refund(HALF_LOCKER);
         expectTokenRescueRevert(NinseiEscrow.NothingToRescue.selector, STRANGER, escrow, address(token));
+    }
+
+    function testReentrantTokenCannotReenterMoneyPaths() public {
+        NinseiEscrow escrow = fundedOrder();
+        vm.warp(T1);
+        vm.prank(STRANGER);
+        escrow.refund(HALF_LOCKER);
+        require(escrow.refunded(), "the order must be closed before a token rescue");
+
+        ReentrantToken token = new ReentrantToken();
+        token.setTarget(escrow);
+        token.mint(address(escrow), TOKEN_AMOUNT);
+        escrow.rescueToken(address(token));
+
+        require(token.transferCount() == 1, "the reentrant token moved the balance more than once");
+        require(token.balanceOf(LOCKER) == TOKEN_AMOUNT, "the locker must receive the token balance");
+        require(token.balanceOf(address(escrow)) == 0, "the escrow must keep no token balance");
+        require(!token.unexpectedSuccess(), "a reentrant callback changed an order money path");
+        require(escrow.refunded() && !escrow.claimed(), "a reentrant callback changed the order state");
     }
 
     // =====================================================================================
