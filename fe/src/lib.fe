@@ -604,7 +604,11 @@ pub contract NinseiEscrowFe {
             || (commit_half_locker.val & ADDRESS_MASK) == 0 {
             revert_error(BadTerms {})
         }
-        if amount == 0 || ready_by == 0 || t1 <= ready_by || (ready_by as u256) <= now {
+        if amount == 0
+            || xmr_amount == 0
+            || ready_by == 0
+            || t1 <= ready_by
+            || (ready_by as u256) <= now {
             revert_error(BadTerms {})
         }
         if fee_bps > MAX_FEE_BPS {

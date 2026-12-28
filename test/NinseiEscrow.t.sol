@@ -25,6 +25,8 @@ interface Vm {
     function addr(uint256 privateKey) external pure returns (address);
     /// @dev Needed to point a factory at a foreign/codeless implementation to prove correction 2.
     function store(address target, bytes32 slot, bytes32 value) external;
+    /// @dev Needed to plant a hand-crafted clone runtime for the clone-shape checks.
+    function etch(address who, bytes calldata code) external;
     /// @dev Needed to pin that a decline emits `Declined(claimer)` and not some other log.
     function expectEmit(bool checkTopic1, bool checkTopic2, bool checkTopic3, bool checkData) external;
 
@@ -84,6 +86,46 @@ contract ReentrantClaimer {
 /// It checks boundary I9 from the audit and doc 52 §13: the transfer is a `call` with an `ok` check, so such a
 /// recipient halts settlement - if paying them DIRECTLY. That is exactly why the fee goes to the cashier.
 contract RefusingTaker {}
+
+/// @dev A fee recipient that cannot receive ETH at its own address but can make a call to the vault. It proves
+/// the recipient-controlled withdrawal recovery path: only the credited address may call `withdrawTo`, and only
+/// its own credit moves.
+contract NonReceivingFeeRecipient {
+    NinseiFeeVault public immutable vault;
+
+    constructor(NinseiFeeVault vault_) {
+        vault = vault_;
+    }
+
+    function withdrawTo(address payable to) external {
+        vault.withdrawTo(to);
+    }
+
+    function withdraw() external {
+        vault.withdraw();
+    }
+}
+
+/// @dev A claimer contract that tries to rescue the remaining escrow balance from inside the payout callback.
+/// The claim has already marked itself claimed, so the rescue succeeds and drains the fee; the later fee credit
+/// then fails and the whole claim must revert, leaving the order open.
+contract ReentrantRescuer {
+    NinseiEscrow public escrow;
+    bool public rescueAttempted;
+    bool public rescueSucceeded;
+
+    function setEscrow(NinseiEscrow escrow_) external {
+        escrow = escrow_;
+    }
+
+    receive() external payable {
+        if (rescueAttempted) return;
+        rescueAttempted = true;
+        try escrow.rescueStrayEth() {
+            rescueSucceeded = true;
+        } catch {}
+    }
+}
 
 /// @dev A CLAIM SENDER THAT REFUSES THE TIP. The tip goes to `msg.sender`, not to the claimer; a contract without
 /// `receive()` makes the tip transfer fail, and the whole claim must revert, leaving the order open.
@@ -254,7 +296,6 @@ contract NinseiEscrowTest {
     }
 
     // --- assembling the signed quote -------------------------------------------------------
-
     function mkQuote(
         address provider_,
         address quoteKey_,
@@ -890,22 +931,21 @@ contract NinseiEscrowTest {
         require(d1 != d2, "claimTip is inside the signed set: a change must change the digest");
     }
 
-    /// @dev A TIP ABOVE THE PAYOUT IS REFUSED AT BIRTH, WITH THE FEE TAKEN OUT. The bound is `amount - fee` on a
-    /// sell, not the gross amount: a fee-aware boundary is the difference between refusing a claim the escrow cannot
-    /// pay and accepting one that leaves the fee behind.
+    /// @dev THE TIP BOUND IS THE PAYOUT ITSELF, WITH THE FEE TAKEN OUT ON A SELL. No share cap is imposed: the
+    /// tip follows the claim gas price, not the sale size. The payout amount is accepted and one wei above it is
+    /// refused at birth.
     function testClaimTipBoundaryUsesTheFeeAdjustedPayout() public {
         OrderQuote.Quote memory q = sellQuote(AMOUNT, FEE_BPS, FEE_TO);
         uint256 fee = AMOUNT * FEE_BPS / 10000;
-        q.claimTip = AMOUNT - fee;
+        uint256 payout = AMOUNT - fee;
+        q.claimTip = payout;
         vm.deal(address(this), AMOUNT);
         require(tryCreate(q, commitOf(HALF_LOCKER), AMOUNT), "a tip equal to the payout must be accepted");
 
         OrderQuote.Quote memory tooHigh = sellQuote(AMOUNT, FEE_BPS, FEE_TO);
-        tooHigh.claimTip = AMOUNT - fee + 1;
+        tooHigh.claimTip = payout + 1;
         vm.deal(address(this), AMOUNT);
-        require(
-            !tryCreate(tooHigh, commitOf(HALF_LOCKER), AMOUNT), "a tip above the fee-adjusted payout must be refused"
-        );
+        require(!tryCreate(tooHigh, commitOf(HALF_LOCKER), AMOUNT), "a tip above the payout must be refused");
     }
 
     /// @dev THE SUM WITH A FEE. A tip is taken from the payout, not from the gross amount: the claimer receives
@@ -1002,7 +1042,8 @@ contract NinseiEscrowTest {
                 uint16(FEE_BPS),
                 fee,
                 FEE_TO,
-                q.claimTip
+                q.claimTip,
+                q.xmrAmount
             )
         );
         require(escrow.termsHash() == expected, "claimTip must be the last field of the on-chain terms hash");
@@ -1754,7 +1795,8 @@ contract NinseiEscrowTest {
                 uint16(FEE_BPS),
                 fee,
                 FEE_TO,
-                uint256(0)
+                uint256(0),
+                XMR_AMOUNT
             )
         );
         bytes32 otherRegistry = keccak256(
@@ -1776,7 +1818,8 @@ contract NinseiEscrowTest {
                 uint16(FEE_BPS),
                 fee,
                 FEE_TO,
-                uint256(0)
+                uint256(0),
+                XMR_AMOUNT
             )
         );
         bytes32 otherRate = keccak256(
@@ -1798,7 +1841,8 @@ contract NinseiEscrowTest {
                 uint16(FEE_BPS + 1),
                 fee,
                 FEE_TO,
-                uint256(0)
+                uint256(0),
+                XMR_AMOUNT
             )
         );
         bytes32 otherRecipient = keccak256(
@@ -1820,7 +1864,8 @@ contract NinseiEscrowTest {
                 uint16(FEE_BPS),
                 fee,
                 STRANGER,
-                uint256(0)
+                uint256(0),
+                XMR_AMOUNT
             )
         );
 
@@ -1853,7 +1898,8 @@ contract NinseiEscrowTest {
                 uint16(0),
                 uint256(0),
                 FEE_TO,
-                uint256(0)
+                uint256(0),
+                XMR_AMOUNT
             )
         );
         bytes32 other = keccak256(
@@ -1875,7 +1921,8 @@ contract NinseiEscrowTest {
                 uint16(0),
                 uint256(0),
                 FEE_TO,
-                uint256(0)
+                uint256(0),
+                XMR_AMOUNT
             )
         );
         require(own != other, "the encoding must react to the view point");
@@ -2392,7 +2439,8 @@ contract NinseiEscrowTest {
                 uint16(0),
                 uint256(0),
                 FEE_TO,
-                uint256(0)
+                uint256(0),
+                XMR_AMOUNT
             )
         );
         require(escrow.termsHash() == expected, "cashier must be inside termsHash");
@@ -2772,6 +2820,252 @@ contract NinseiEscrowTest {
             lockerWord := mload(add(code, add(0x20, add(45, mul(4, 0x20)))))
         }
         require(address(uint160(uint256(lockerWord))) == address(this), "the conditions must live in the clone's code");
+    }
+
+    /// @dev A CONTRACT THAT DELEGATES TO THE CANONICAL IMPLEMENTATION BUT HAS A NON-CANONICAL 877-BYTE CODE
+    /// SHAPE MUST BE REFUSED. The raw EVM payload copies calldata, delegatecalls the implementation and bubbles
+    /// the answer; the length is 877, so a length-only guard would accept it and serve arbitrary terms.
+    function testCloneShapeRejectsNonCanonicalDelegatecaller() public {
+        address target = address(0xC0DE02);
+        bytes memory code = new bytes(877);
+        code[0] = 0x36;
+        code[1] = 0x3d;
+        code[2] = 0x3d;
+        code[3] = 0x37;
+        code[4] = 0x3d;
+        code[5] = 0x3d;
+        code[6] = 0x36;
+        code[7] = 0x3d;
+        code[8] = 0x73;
+        bytes20 implBytes = bytes20(factory.implementation());
+        for (uint256 i = 0; i < 20; i++) {
+            code[9 + i] = implBytes[i];
+        }
+        code[29] = 0x5a;
+        code[30] = 0xf4;
+        code[31] = 0x3d;
+        code[32] = 0x3d;
+        code[33] = 0x3d;
+        code[34] = 0x37;
+        code[35] = 0x3d;
+        code[36] = 0x3d;
+        code[37] = 0xfd;
+        vm.etch(target, code);
+        bool failed;
+        try NinseiEscrow(payable(target)).initialize() {
+            failed = false;
+        } catch {
+            failed = true;
+        }
+        require(failed, "a non-canonical delegatecaller must be refused");
+    }
+
+    /// @dev A CLONE PRE-FUNDED AT ITS PREDICTED ADDRESS KEEPS THE SURPLUS OUT OF THE CLAIM PAYOUT; only the
+    /// ordinary deposit moves on claim, and the surplus goes to the locker through rescue after close.
+    function testPreFundedCloneSurplusIsRescuedToLocker() public {
+        OrderQuote.Quote memory q = buyQuote(AMOUNT, 0, FEE_TO);
+        q.locker = LOCKER;
+        q.salt = keccak256("pre-funded-order");
+        (bytes32 r, bytes32 s, uint8 v) = signFor(q, address(factory));
+        address predicted = factory.predict(q, r, s, v);
+        vm.deal(predicted, EXTRA);
+        NinseiEscrow escrow = createSigned(q, r, s, v, AMOUNT);
+        require(address(escrow) == predicted, "the pre-funded prediction must be the born clone");
+        require(address(escrow).balance == AMOUNT + EXTRA, "the clone must hold deposit plus surplus");
+
+        vm.warp(MID);
+        uint256 providerBefore = providerAddr().balance;
+        escrow.claim(HALF_CLAIMER);
+        require(providerAddr().balance == providerBefore + AMOUNT, "claim must pay only the signed amount");
+        require(address(escrow).balance == EXTRA, "the surplus must stay in the escrow after claim");
+
+        uint256 lockerBefore = LOCKER.balance;
+        vm.prank(STRANGER);
+        escrow.rescueStrayEth();
+        require(LOCKER.balance == lockerBefore + EXTRA, "surplus must go to the locker");
+        require(address(escrow).balance == 0, "the closed escrow must be empty after rescue");
+    }
+
+    /// @dev THE SALT NAMESPACE IS PER LOCKER. Two different lockers may use the same salt; each has its own
+    /// order in its namespace. The legacy global lookup keeps reporting the first funded order, never zero, so a
+    /// second order cannot hide it from recovery.
+    function testSaltNamespaceIsPerLocker() public {
+        bytes32 sharedSalt = keccak256("shared-salt");
+        OrderQuote.Quote memory q1 = buyQuote(AMOUNT, 0, FEE_TO);
+        q1.locker = LOCKER;
+        q1.salt = sharedSalt;
+        (bytes32 r1, bytes32 s1, uint8 v1) = signFor(q1, address(factory));
+        NinseiEscrow first = createSigned(q1, r1, s1, v1, AMOUNT);
+
+        OrderQuote.Quote memory q2 = buyQuote(AMOUNT, 0, FEE_TO);
+        q2.locker = USER;
+        q2.salt = sharedSalt;
+        (bytes32 r2, bytes32 s2, uint8 v2) = signFor(q2, address(factory));
+        NinseiEscrow second = createSigned(q2, r2, s2, v2, AMOUNT);
+
+        require(address(first) != address(second), "different lockers must get different escrows");
+        require(factory.escrowBySaltFor(LOCKER, sharedSalt) == address(first), "first locker namespace");
+        require(factory.escrowBySaltFor(USER, sharedSalt) == address(second), "second locker namespace");
+        require(factory.escrowBySalt(sharedSalt) == address(first), "legacy lookup must keep the first order");
+        require(first.locker() == LOCKER && second.locker() == USER, "each clone must read its own locker");
+    }
+
+    /// @dev XMR AMOUNT IS READABLE, PART OF termsHash, AND ZERO IS REFUSED AT BIRTH.
+    function testXmrAmountGetterTermsHashAndZeroRefusal() public {
+        NinseiEscrow escrow = fundedBuy(FEE_BPS, FEE_TO);
+        require(escrow.xmrAmount() == XMR_AMOUNT, "xmrAmount getter must return the signed amount");
+        require(escrow.salt() != bytes32(0), "salt getter must return the signed salt");
+        bytes32 withoutXmr = keccak256(
+            abi.encode(
+                LOCKER,
+                providerAddr(),
+                commitOf(HALF_LOCKER),
+                commitOf(HALF_CLAIMER),
+                PT_LOCKER,
+                PT_CLAIMER,
+                PT_VIEW_LOCKER,
+                AMOUNT,
+                READY_BY,
+                T1,
+                address(escrow),
+                block.chainid,
+                registry,
+                address(vault),
+                uint16(FEE_BPS),
+                AMOUNT * FEE_BPS / 10000,
+                FEE_TO,
+                uint256(0)
+            )
+        );
+        require(escrow.termsHash() != withoutXmr, "xmrAmount must be inside termsHash");
+
+        OrderQuote.Quote memory zero = buyQuote(AMOUNT, 0, FEE_TO);
+        zero.xmrAmount = 0;
+        require(!tryCreate(zero, commitOf(HALF_LOCKER), AMOUNT), "zero xmrAmount must be refused at birth");
+    }
+
+    /// @dev DEAD FEE RECIPIENTS ARE REFUSED AT BIRTH: the escrow itself and the fee vault cannot ever call
+    /// withdraw, so a fee credited there would be locked forever.
+    function testEscrowRejectsDeadFeeRecipients() public {
+        uint256 need = AMOUNT + AMOUNT * FEE_BPS / 10000;
+        OrderQuote.Quote memory toVault = buyQuote(AMOUNT, FEE_BPS, address(vault));
+        require(!tryCreate(toVault, commitOf(HALF_LOCKER), need), "the vault cannot be a fee recipient");
+        OrderQuote.Quote memory toFactory = buyQuote(AMOUNT, FEE_BPS, address(factory));
+        require(!tryCreate(toFactory, commitOf(HALF_LOCKER), need), "the factory cannot be a fee recipient");
+    }
+
+    /// @dev THE VAULT REFUSES ITSELF AS RECIPIENT AND A ZERO WITHDRAWAL TARGET.
+    function testVaultRejectsSelfRecipientAndZeroWithdrawTarget() public {
+        vm.deal(address(this), 1 ether);
+        vm.expectRevert(NinseiFeeVault.BadRecipient.selector);
+        vault.depositFor{value: 1 ether}(address(vault));
+
+        vm.prank(FEE_TO);
+        vm.expectRevert(NinseiFeeVault.ZeroRecipient.selector);
+        vault.withdrawTo(payable(address(0)));
+        vm.prank(FEE_TO);
+        vm.expectRevert(NinseiFeeVault.BadRecipient.selector);
+        vault.withdrawTo(payable(address(vault)));
+    }
+
+    /// @dev A RECIPIENT THAT CANNOT RECEIVE ETH CAN STILL RECOVER ITS CREDIT BY NAMING A PAYABLE DESTINATION.
+    function testWithdrawToRecoversForNonReceivingRecipient() public {
+        NonReceivingFeeRecipient recipient = new NonReceivingFeeRecipient(vault);
+        uint256 fee = AMOUNT * FEE_BPS / 10000;
+        NinseiEscrow escrow = fundedBuy(FEE_BPS, address(recipient));
+        vm.prank(LOCKER);
+        escrow.markReady();
+        vm.warp(MID);
+        escrow.claim(HALF_CLAIMER);
+        require(vault.balanceOf(address(recipient)) == fee, "the fee must be credited to the non-receiving address");
+
+        vm.expectRevert(NinseiFeeVault.TransferFailed.selector);
+        recipient.withdraw();
+        require(vault.balanceOf(address(recipient)) == fee, "a failed withdrawal must leave the credit intact");
+
+        address payable destination = payable(address(0xD357));
+        uint256 before = destination.balance;
+        recipient.withdrawTo(destination);
+        require(destination.balance == before + fee, "withdrawTo must deliver the credit to the chosen address");
+        require(vault.balanceOf(address(recipient)) == 0, "withdrawTo must zero the credit");
+        require(address(vault).balance == 0, "the vault must be empty");
+    }
+
+    /// @dev DIRECT DEPOSITS AND FORCED ETH DO NOT TOUCH PER-RECIPIENT CREDITS; the vault stays at least solvent.
+    function testVaultDirectDepositAndForcedEthDoNotTouchCredits() public {
+        vm.deal(address(this), 0.5 ether);
+        vault.depositFor{value: 0.5 ether}(FEE_TO);
+        require(vault.balanceOf(FEE_TO) == 0.5 ether, "a direct deposit credits its recipient");
+        vm.deal(address(vault), address(vault).balance + 1 ether);
+        require(vault.balanceOf(FEE_TO) == 0.5 ether, "forced ETH must not change credits");
+        require(address(vault).balance == 1.5 ether, "forced ETH stays in the vault");
+        vm.prank(FEE_TO);
+        vault.withdraw();
+        require(FEE_TO.balance == 0.5 ether, "the recipient withdraws only its own credit");
+        require(address(vault).balance == 1 ether, "forced ETH remains unwithdrawable");
+    }
+
+    /// @dev A MID-CLAIM RESCUE DRAINS THE FEE, SO THE FEE CREDIT FAILS AND THE WHOLE CLAIM REVERTS; the order
+    /// remains open and keeps the deposit plus surplus.
+    function testMidClaimRescueRevertsTheWholeClaim() public {
+        ReentrantRescuer claimer = new ReentrantRescuer();
+        OrderQuote.Quote memory q = mkQuote(
+            providerAddr(), providerAddr(), providerAddr(), address(claimer), AMOUNT, FEE_BPS, FEE_TO, VALID_UNTIL, 3
+        );
+        (bytes32 r, bytes32 s, uint8 v) = signFor(q, address(factory));
+        NinseiEscrow escrow = createSigned(q, r, s, v, AMOUNT);
+        claimer.setEscrow(escrow);
+        vm.prank(providerAddr());
+        escrow.markReady();
+        vm.warp(MID);
+        vm.deal(address(escrow), address(escrow).balance + EXTRA);
+        uint256 held = address(escrow).balance;
+
+        vm.prank(STRANGER);
+        bool failed;
+        try escrow.claim(HALF_CLAIMER) {
+            failed = false;
+        } catch {
+            failed = true;
+        }
+        require(failed, "the mid-claim rescue must make the fee credit fail and revert the claim");
+        require(!escrow.claimed(), "a reverted claim must leave the order open");
+        require(address(escrow).balance == held, "a reverted claim must keep the whole balance");
+    }
+
+    /// @dev A QUOTE NAMING A KEY REVOKED BEFORE BIRTH IS REFUSED, AND A QUOTE FOR ONE FACTORY CANNOT BE BORN AT
+    /// ANOTHER. Both checks meet at the real registry and the real factory, not a fixed unit vector.
+    function testRegistryRevocationBeforeBirthAndCrossFactoryRefusal() public {
+        NinseiMakerRegistry makerRegistry = new NinseiMakerRegistry();
+        address provider = providerAddr();
+        vm.prank(provider);
+        makerRegistry.set("https://maker.example", keccak256("meta"), 1, address(factory));
+
+        OrderQuote.Quote memory q = buyQuote(AMOUNT, 0, FEE_TO);
+        q.registry = address(makerRegistry);
+        q.locker = LOCKER;
+        q.salt = keccak256("revoked-before-birth");
+        (bytes32 r, bytes32 s, uint8 v) = signFor(q, address(factory));
+        vm.prank(provider);
+        makerRegistry.remove();
+
+        vm.deal(LOCKER, AMOUNT);
+        vm.prank(LOCKER);
+        vm.expectRevert(NinseiEscrow.WrongProvider.selector);
+        factory.createOrderAndFund{value: AMOUNT}(q, r, s, v);
+
+        // A quote signed for one factory must not be accepted by another factory (same chain, other domain).
+        NinseiEscrowFactory otherFactory = new NinseiEscrowFactory();
+        OrderQuote.Quote memory cross = buyQuote(AMOUNT, 0, FEE_TO);
+        cross.cashier = otherFactory.cashier();
+        cross.locker = LOCKER;
+        cross.salt = keccak256("cross-factory");
+        cross.registry = registry;
+        (bytes32 cr, bytes32 cs, uint8 cv) = signFor(cross, address(factory));
+        vm.deal(LOCKER, AMOUNT);
+        vm.prank(LOCKER);
+        vm.expectRevert(NinseiEscrow.BadSignature.selector);
+        otherFactory.createOrderAndFund{value: AMOUNT}(cross, cr, cs, cv);
     }
 
     // =====================================================================================

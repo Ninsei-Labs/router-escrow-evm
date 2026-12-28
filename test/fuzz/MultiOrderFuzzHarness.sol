@@ -374,7 +374,9 @@ contract MultiOrderFuzzHarness {
         for (uint256 i = 0; i < orders.length; i++) {
             sum += vault.balanceOf(orders[i].quote.feeRecipient);
         }
-        return address(vault).balance == sum;
+        // Permissionless deposits and forced ETH can raise the vault balance above the credits; solvency is a
+        // lower bound, not equality.
+        return address(vault).balance >= sum;
     }
 
     function property_credit_is_per_claimed_order() public view returns (bool) {

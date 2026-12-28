@@ -24,37 +24,58 @@ contract NinseiFeeVault {
 
     /// @notice Fee has been credited to the recipient. Crediting does NOT transfer ETH - `withdraw` does.
     event Credited(address indexed recipient, uint256 amount);
-    /// @notice The recipient has withdrawn what was credited.
+    /// @notice The recipient has withdrawn what was credited to itself.
     event Withdrawn(address indexed recipient, uint256 amount);
+    /// @notice The recipient has withdrawn its credit to another address (the recovery path when the recipient
+    /// cannot receive ETH itself).
+    event WithdrawnTo(address indexed recipient, address indexed to, uint256 amount);
 
     /// @notice The zero address cannot be a recipient: the fee would go nowhere and burn.
     error ZeroRecipient();
+    /// @notice The vault itself cannot be the recipient: its own credit could never be withdrawn by a person.
+    error BadRecipient();
     /// @notice There is nothing to withdraw.
     error NothingToWithdraw();
     /// @notice The transfer to the recipient failed (for instance, they do not accept ETH). The accrual stays
-    /// INTACT: retrying the withdrawal or changing the recipient is the recipient's business, not other orders'.
+    /// INTACT: retrying the withdrawal or changing the address chosen for the payout is the recipient's business,
+    /// not other orders'.
     error TransferFailed();
 
     /// @notice CREDIT the fee to the recipient. Called by the escrow on `claim`; called from nowhere else,
     /// but not restricted either: crediting harms no one, and we add no extra checks on the money path.
     function depositFor(address recipient) external payable {
         if (recipient == address(0)) revert ZeroRecipient();
+        if (recipient == address(this)) revert BadRecipient();
         balanceOf[recipient] += msg.value;
         emit Credited(recipient, msg.value);
     }
 
-    /// @notice WITHDRAW your own. The amount is everything credited: there is no address argument, so it is
-    /// impossible to aim at the wrong recipient, and the contract never keeps hidden leftovers. State is
-    /// zeroed BEFORE the transfer: a wallet that refuses does not leave the accrual half-spent, and reentry
-    /// cannot withdraw twice.
+    /// @notice WITHDRAW your own credit to yourself. The amount is everything credited: there is no recipient
+    /// argument, so it is impossible to aim at the wrong recipient, and the contract never keeps hidden
+    /// leftovers. State is zeroed BEFORE the transfer: a wallet that refuses does not leave the accrual
+    /// half-spent, and reentry cannot withdraw twice.
     // The recipient is msg.sender and the amount is its own credit.
     // aderyn-fp-next-line(eth-send-unchecked-address)
     function withdraw() external {
+        _withdraw(payable(msg.sender), false);
+    }
+
+    /// @notice WITHDRAW your own credit to a chosen address. This is the recovery path for a recipient contract
+    /// that cannot receive ETH at its own address: the credited address still calls the vault, but names a
+    /// payable destination. Only the credited address can call it, and only its own credit moves.
+    function withdrawTo(address payable to) external {
+        if (to == address(0)) revert ZeroRecipient();
+        if (to == address(this)) revert BadRecipient();
+        _withdraw(to, true);
+    }
+
+    function _withdraw(address payable to, bool redirected) private {
         uint256 amount = balanceOf[msg.sender];
         if (amount == 0) revert NothingToWithdraw();
         balanceOf[msg.sender] = 0;
-        (bool ok,) = msg.sender.call{value: amount}("");
+        (bool ok,) = to.call{value: amount}("");
         if (!ok) revert TransferFailed();
-        emit Withdrawn(msg.sender, amount);
+        if (redirected) emit WithdrawnTo(msg.sender, to, amount);
+        else emit Withdrawn(msg.sender, amount);
     }
 }

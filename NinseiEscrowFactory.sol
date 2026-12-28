@@ -58,8 +58,8 @@ contract NinseiEscrowFactory {
     error InitCodeTooLarge();
     /// @notice CREATE2 returned the zero address: the init code is unusable.
     error CloneFailed();
-    /// @notice A funded order already exists for this salt. The salt is the recovery key search key, so one salt
-    /// must identify at most one order. The existing escrow is named so a client can show which order holds it.
+    /// @notice A funded order already exists for this (locker, salt) namespace. One salt identifies at most one
+    /// order per locker; another locker's namespace is separate.
     error SaltAlreadyUsed(bytes32 salt, address escrow);
     /// @notice THE IMPLEMENTATION HAS NO CODE (issue #114, correction 2). A DELEGATECALL to an address without
     /// code SUCCEEDS and returns nothing, so a clone created before its implementation would accept ETH and its
@@ -81,10 +81,12 @@ contract NinseiEscrowFactory {
     /// look-alike vault for an order. It is readable by clients and is the only cashier an escrow of this factory
     /// accepts.
     address public cashier;
-    /// @notice The escrow funded for a salt, once. Zero means the salt is free. This is the recovery search key:
-    /// a second distinct quote with the same salt must not produce a second order, even though its CREATE2 init
-    /// code (and therefore its address) would differ.
-    mapping(bytes32 => address) public escrowBySalt;
+    /// @notice The escrow funded for a salt, once per locker namespace. Zero means the salt is free for that
+    /// locker. Kept for callers that only need the per-locker key.
+    mapping(address => mapping(bytes32 => address)) private _escrowBySaltFor;
+    /// @notice Legacy global salt lookup: the first escrow written for a salt. Kept for compatibility. A second
+    /// locker using the same salt does not overwrite or hide it; new callers can use `escrowBySaltFor`.
+    mapping(bytes32 => address) private _escrowBySalt;
 
     /// @dev THE IMPLEMENTATION AND THE CASHIER ARE BORN HERE, ONCE PER FACTORY. The factory still takes no arguments:
     /// both its code-derived hash and the implementation's address are part of the code the interface policy checks.
@@ -102,6 +104,19 @@ contract NinseiEscrowFactory {
     /// the same code (`OrderQuote`), taking the factory's `msg.sender` and the live `block.chainid`.
     function DOMAIN_SEPARATOR() external view returns (bytes32) {
         return OrderQuote.domainSeparator(address(this), block.chainid);
+    }
+
+    /// @notice The order funded for a salt by one locker, once. This is the per-locker namespace: another
+    /// caller's node or quote cannot consume this locker's salt.
+    function escrowBySaltFor(address locker, bytes32 salt) external view returns (address) {
+        return _escrowBySaltFor[locker][salt];
+    }
+
+    /// @notice Legacy global lookup: the first escrow written for a salt, if any. A funded order is never
+    /// reported as missing after another locker uses the same salt; that second order is found through
+    /// `escrowBySaltFor(locker, salt)`.
+    function escrowBySalt(bytes32 salt) external view returns (address) {
+        return _escrowBySalt[salt];
     }
 
     /// @dev THERE ARE NO FUNCTIONS HERE THAT DO NOT MOVE MONEY: along with `fund()` the escrow lost its way to fill an
@@ -165,14 +180,15 @@ contract NinseiEscrowFactory {
         if (impl.codehash != implementationCodeHash) revert ImplementationCodeMismatch();
 
         bytes32 salt = quote.salt;
-        address existing = escrowBySalt[salt];
+        address existing = _escrowBySaltFor[quote.locker][salt];
         if (existing != address(0)) revert SaltAlreadyUsed(salt, existing);
         bytes memory initCode = _cloneInitCode(quote, sigR, sigS, sigV);
         assembly ("memory-safe") {
             escrow := create2(0, add(initCode, 0x20), mload(initCode), salt)
         }
         if (escrow == address(0)) revert CloneFailed();
-        escrowBySalt[salt] = escrow;
+        _escrowBySaltFor[quote.locker][salt] = escrow;
+        if (_escrowBySalt[salt] == address(0)) _escrowBySalt[salt] = escrow;
         // THE CONDITIONS AND THE MONEY ENTER TOGETHER, IN THE SAME TRANSACTION. `msg.value` goes to the clone.
         NinseiEscrow(payable(escrow)).initialize{value: msg.value}();
     }

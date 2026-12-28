@@ -85,8 +85,10 @@ interface IFeeVault {
 /// never initialized; the escrow in an order is its clone. Were the implementation callable directly, a caller
 /// would reach the condition reader with `address(this)` being the implementation itself - and `_word` would
 /// return bytes of its own runtime tail. `onlyClone` closes that door: every external entry point requires the
-/// running contract to be a clone of the exact expected size, and the implementation (a full contract, never
-/// 877 bytes) is rejected by construction. Reading conditions through `code` is exactly why this guard is needed.
+/// running contract to be a clone of the exact expected shape. The check proves the code shape, not where the
+/// clone came from; clients establish authenticity against the real factory and deployment manifest. The
+/// implementation (a full contract, never 877 bytes) is rejected by construction. Reading conditions through
+/// `code` is exactly why this guard is needed.
 contract NinseiEscrow {
     /// @notice The commitments did not match the presented half.
     error BadHalf();
@@ -277,9 +279,33 @@ contract NinseiEscrow {
     /// all, the implementation itself. Reading a condition is copying from `address(this).code`; on the
     /// implementation that copy would land in its own runtime tail and return garbage. There is no state to
     /// defend the implementation with (it is never initialized), so the shape of its code is the guard.
+    /// Purpose: block direct implementation calls and malformed 877-byte code. Authenticity is not proven here;
+    /// clients establish it by resolving the order through the real factory and deployment manifest.
     modifier onlyClone() {
-        if (address(this).code.length != CLONE_CODE_SIZE) revert DirectCall();
+        _checkCloneShape();
         _;
+    }
+
+    /// @dev The clone code is `proxy(45) || conditions`. Verify the exact EIP-1167 proxy header and epilogue.
+    /// A length-only check would accept a hand-crafted 877-byte delegatecaller with a non-canonical shape.
+    function _checkCloneShape() private view {
+        if (address(this).code.length != CLONE_CODE_SIZE) revert DirectCall();
+
+        uint256 word0;
+        uint256 word1;
+        assembly ("memory-safe") {
+            let ptr := mload(0x40)
+            extcodecopy(address(), ptr, 0, 0x40)
+            word0 := mload(ptr)
+            word1 := mload(add(ptr, 0x20))
+        }
+        // word0: bytes 0..9 proxy prefix, bytes 10..29 implementation, bytes 30..31 first two suffix bytes.
+        // forge-lint: disable-next-line(unsafe-typecast)
+        if (uint80(word0 >> 176) != 0x363d3d373d3d3d363d73) revert DirectCall();
+        // forge-lint: disable-next-line(unsafe-typecast)
+        if (uint16(word0) != 0x5af4) revert DirectCall();
+        // word1 high 13 bytes: the rest of the EIP-1167 epilogue (15 bytes split across the word boundary).
+        if ((word1 >> 152) != 0x3d82803e903d91602b57fd5bf3) revert DirectCall();
     }
 
     /// @dev One condition word from THIS contract's runtime code. The clone's code is `proxy(45) || conditions`;
@@ -463,6 +489,16 @@ contract NinseiEscrow {
         return _nonce();
     }
 
+    /// @notice The XMR amount from the signed quote, in atomic units.
+    function xmrAmount() external view onlyClone returns (uint256) {
+        return uint256(_word(W_XMR_AMOUNT));
+    }
+
+    /// @notice The create2 salt from the signed quote.
+    function salt() external view onlyClone returns (bytes32) {
+        return _word(W_SALT);
+    }
+
     /// @notice The fee rate in basis points (30 = 0.30%). From the SIGNED order conditions.
     function feeBps() external view onlyClone returns (uint16) {
         return _feeBps();
@@ -582,6 +618,7 @@ contract NinseiEscrow {
         if (uint160(uint256(quote.commitHalfClaimer)) == 0) revert BadTerms();
         if (uint160(uint256(commitHalfLocker_)) == 0) revert BadTerms();
         if (quote.amount == 0) revert BadTerms();
+        if (quote.xmrAmount == 0) revert BadTerms();
         // AN ORDER CANNOT BE BORN INSIDE ITS OWN CLAIM WINDOW. A quote signed before `readyBy` must be created
         // before it too; otherwise it would be claimable at once without a ready mark. `validUntil` bounds the
         // signature, not the order, so it is deliberately not tied to `readyBy` here.
@@ -590,10 +627,17 @@ contract NinseiEscrow {
         // 6) THE FEE - FROM THE SIGNED CONDITIONS, WITH ONE FORMULA.
         if (quote.feeBps > MAX_FEE_BPS) revert FeeTooHigh(quote.feeBps);
         if (quote.fee != quote.amount * quote.feeBps / BPS_DENOMINATOR) revert BadFee();
-        if (quote.feeBps != 0 && quote.feeRecipient == address(0)) revert BadFee();
-        // 6b) THE CLAIM TIP COMES OUT OF THE PAYOUT (#18). A tip above it would turn the claim into a transfer the
-        //     escrow cannot make, and the seller would learn that at claim time. The payout is the same figure
-        //     `claim` uses: `amount` on a buy, `amount - fee` on a sell.
+        if (quote.feeBps != 0) {
+            if (
+                quote.feeRecipient == address(0) || quote.feeRecipient == address(this)
+                    || quote.feeRecipient == quote.cashier || quote.feeRecipient == msg.sender
+            ) {
+                revert BadFee();
+            }
+        }
+        // 6b) THE CLAIM TIP COMES OUT OF THE PAYOUT (#18). No share cap is imposed here: the tip follows the claim
+        //     gas price, not the sale size, and the SDK checks it against the measured claim cost. The bound is
+        //     only the payout itself (`amount` on a buy, `amount - fee` on a sell), so the escrow can always pay it.
         uint256 payoutAtBirth = quote.claimer == quote.provider ? quote.amount : quote.amount - quote.fee;
         if (quote.claimTip > payoutAtBirth) revert BadTerms();
         // 7) WHO PAYS. The provider takes the ETH - a buy (fee on top); the provider deposits the ETH - a sell
@@ -675,7 +719,9 @@ contract NinseiEscrow {
         uint256 payout = _feeOnTop() ? _amount() : _amount() - _fee();
         // THE TIP IS PAID ONLY WHEN THE CLAIM SUCCEEDS, AND ONLY TO A SENDER THAT IS NOT THE CLAIMER (#18). A claimer
         // who sends the transaction keeps the whole payout; a relayer takes the tip and the claimer receives the rest.
-        // No sender is bound: front-running moves the tip, never the payout.
+        // No sender is bound: the claimTip is paid to whoever sends claim, not to the claimer. If the signed tip
+        // equals the payout, a third-party sender takes the whole payout and the claimer receives nothing. The
+        // maker signs this value, and the SDK checks it against the measured cost of the claim.
         uint256 tip = _claimTip();
         if (tip != 0 && msg.sender != _claimer()) {
             payout -= tip;
@@ -811,7 +857,8 @@ contract NinseiEscrow {
                 _feeBps(),
                 _fee(),
                 _feeRecipient(),
-                _claimTip()
+                _claimTip(),
+                uint256(_word(W_XMR_AMOUNT))
             )
         );
     }

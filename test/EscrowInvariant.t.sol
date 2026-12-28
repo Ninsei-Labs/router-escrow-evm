@@ -34,7 +34,11 @@ contract EscrowInvariantTest {
     }
 
     function invariant_closed_order_is_empty() public view {
-        require(harness.echidna_closed_order_is_empty(), "a closed order kept ETH");
+        require(harness.echidna_closed_order_is_empty(), "a closed order kept ordinary deposit ETH");
+    }
+
+    function invariant_half_publication_is_exact() public view {
+        require(harness.echidna_half_publication_is_exact(), "the revealed half does not match the closing path");
     }
 
     function invariant_tip_fits_the_payout() public view {

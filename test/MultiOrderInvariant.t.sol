@@ -57,7 +57,7 @@ contract MultiOrderInvariantTest {
     }
 
     function invariant_vault_is_solvent() public view {
-        require(harness.property_vault_is_solvent(), "vault ETH does not equal its credits");
+        require(harness.property_vault_is_solvent(), "vault ETH is below its credits");
     }
 
     function invariant_credit_is_per_claimed_order() public view {
