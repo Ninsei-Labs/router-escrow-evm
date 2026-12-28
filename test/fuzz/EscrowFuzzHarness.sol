@@ -80,6 +80,7 @@ contract EscrowFuzzHarness {
     uint256 private constant SECP_GX = 0x79BE667EF9DCBBAC55A06295CE870B07029BFCDB2DCE28D959F2815B16F81798;
     uint256 private constant SECP_N = 0xFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFEBAAEDCE6AF48A03BBFD25E8CD0364141;
     address private constant FEE_RECIPIENT = address(0xFEE);
+    address private constant STRANGER = address(0x5EE);
 
     address public provider;
     NinseiEscrowFactory public factory;
@@ -109,6 +110,8 @@ contract EscrowFuzzHarness {
     bool public directInitializeExpected;
     bool public reinitializeRan;
     bool public reinitializeExpected;
+    bool public declined;
+    uint256 public injectedEth;
 
     bytes32 public halfClaimer = keccak256("nin sei fuzz claimer half");
     bytes32 public halfLocker = keccak256("nin sei fuzz locker half");
@@ -255,6 +258,8 @@ contract EscrowFuzzHarness {
         _warp(time);
         bool expected = _open() && (block.timestamp >= t1 || (!escrow.ready() && block.timestamp < readyBy));
         bool succeeded;
+        // A stranger presents the locker's half: the payment must still go to the locker, not to msg.sender.
+        VM.prank(STRANGER);
         try escrow.refund(halfLocker) {
             succeeded = true;
         } catch {}
@@ -271,11 +276,24 @@ contract EscrowFuzzHarness {
             succeeded = true;
         } catch {}
         _expect(expected, succeeded);
+        if (succeeded) declined = true;
     }
 
-    /// @dev After closing, anything forced in goes back to the locker.
+    /// @dev After closing, anything forced in goes back to the locker. A stranger calls it, so a payee mix-up
+    /// would move the surplus to the wrong address and show up in the conservation property.
     function rescueAction() external {
+        VM.prank(STRANGER);
         try escrow.rescueStrayEth() {} catch {}
+    }
+
+    /// @dev ETH arriving while the order is open (a pre-funded predicted address or a forced transfer). The
+    /// escrow must keep it out of the claim payout and let the locker recover it after close.
+    function injectEthAction(uint256 value) external {
+        value = value % 0.01 ether;
+        if (value == 0 || address(this).balance < value) return;
+        VM.deal(address(this), address(this).balance - value);
+        VM.deal(address(escrow), address(escrow).balance + value);
+        injectedEth += value;
     }
 
     /// @dev The fee recipient withdraws its credit. Before a claim there is nothing to withdraw and the call reverts.
@@ -331,6 +349,12 @@ contract EscrowFuzzHarness {
         rejectRefund = true;
         try escrow.refund(halfLocker) {} catch {}
         rejectRefund = false;
+    }
+
+    /// @dev The runtime code hash the factory recorded, used by the escrow's clone-shape check when this harness
+    /// stands in for a factory in the bad-signature/bad-terms probes.
+    function implementationCodeHash() external view returns (bytes32) {
+        return factory.implementationCodeHash();
     }
 
     /// @dev The cashier source the escrow asks. Without it `initialize` stops at BadCashier before reaching the
@@ -440,10 +464,26 @@ contract EscrowFuzzHarness {
         return !badTermsRan || badTermsExpected;
     }
 
-    /// @notice A closed order keeps no ETH: the payout, the tip and the fee leave in the same transaction.
+    /// @notice A closed order keeps no ordinary deposit: only external surplus (tracked by `injectedEth`) may
+    /// remain until the locker rescues it.
     function echidna_closed_order_is_empty() public view returns (bool) {
         if (!escrow.claimed() && !escrow.refunded()) return true;
-        return address(escrow).balance == 0;
+        return address(escrow).balance <= injectedEth;
+    }
+
+    /// @notice Half publication matches the closing path: claim reveals the claimer's half; refund reveals the
+    /// locker's half; decline reveals nothing; an open order reveals nothing.
+    function echidna_half_publication_is_exact() public view returns (bool) {
+        if (escrow.claimed()) {
+            return escrow.revealedHalf() == halfClaimer && escrow.revealedByClaimer();
+        }
+        if (declined) {
+            return escrow.revealedHalf() == bytes32(0) && !escrow.revealedByClaimer();
+        }
+        if (escrow.refunded()) {
+            return escrow.revealedHalf() == halfLocker && !escrow.revealedByClaimer();
+        }
+        return escrow.revealedHalf() == bytes32(0) && !escrow.revealedByClaimer();
     }
 
     /// @notice The tip is always part of the payout, never an extra charge on the escrow.
@@ -476,10 +516,11 @@ contract EscrowFuzzHarness {
         return provider.balance == payout - claimTip;
     }
 
-    /// @notice A refund or a decline returns the whole deposit to the locker.
+    /// @notice A refund or a decline returns the whole deposit to the locker; surplus injected after closing is
+    /// still part of the same inventory and can be rescued to the locker.
     function echidna_locker_made_whole() public view returns (bool) {
         if (!escrow.refunded()) return true;
-        return address(this).balance == setUpBalance;
+        return address(this).balance + address(escrow).balance == setUpBalance;
     }
 
     /// @notice The read surface used by clients and the watchtower. Reading it is not a money path, but the deep
@@ -500,6 +541,8 @@ contract EscrowFuzzHarness {
         escrow.fee();
         escrow.feeBps();
         escrow.claimTip();
+        escrow.xmrAmount();
+        escrow.salt();
         escrow.cashier();
         escrow.feeRecipient();
         escrow.nonce();
@@ -552,6 +595,10 @@ contract EscrowFuzzHarness {
 
     function property_closed_order_is_empty() external view returns (bool) {
         return echidna_closed_order_is_empty();
+    }
+
+    function property_half_publication_is_exact() external view returns (bool) {
+        return echidna_half_publication_is_exact();
     }
 
     function property_tip_fits_the_payout() external view returns (bool) {

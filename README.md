@@ -11,7 +11,7 @@ NinseiEscrow.sol          one contract = one order: markReady -> claim(bytes32) 
                            claim pays the claimer while CREDITING the fee to the cashier (NinseiFeeVault).
 OrderQuote.sol             the signed quote format v10 in Solidity (EIP-712): digest and recovery,
                            the same field set and domain as `src/quoteEip712.mjs` in the node and in the SDK.
-NinseiFeeVault.sol        the fee cashier: WITHOUT an owner, credited PER RECIPIENT (depositFor/withdraw).
+NinseiFeeVault.sol        the fee cashier: WITHOUT an owner, credited PER RECIPIENT (depositFor/withdraw/withdrawTo).
                            The fee cannot be sent immediately - a recipient without receive() would break the
                            claim; here the fee is credited and the recipient withdraws it themselves.
 NinseiMakerRegistry.sol   the maker registry: it answers WHOSE quote key this is (providerOf); delegated
@@ -35,13 +35,13 @@ two halves the sides assemble the key to the shared address.
 | Function | Who | When | Result |
 |---|---|---|---|
 | `markReady()` | only the `locker` | on a funded order, only before `readyBy`, once | the "I see the XMR" flag: without it `claim` before `readyBy` is forbidden |
-| `claim(halfClaimer)` | anyone, with the claimer's half | before `t1`; before `readyBy` only with `ready` | the payout goes to the `claimer` less the signed `claimTip`, which goes to the sender when it is not the claimer; `fee` is credited to the cashier, and the half is published (`HalfRevealed`) |
+| `claim(halfClaimer)` | anyone, with the claimer's half | before `t1`; before `readyBy` only with `ready` | the payout goes to the `claimer` less the signed `claimTip` (bounded by the payout itself), which goes to the sender when it is not the claimer; `fee` is credited to the cashier, and the half is published (`HalfRevealed`) |
 | `refund(halfLocker)` | anyone, **with the depositor's half** | before `readyBy` while no mark is set, or from `t1` | the whole balance returns to the `locker`, the half is published (`HalfRevealed`) |
 | `decline()` | only the `claimer` | while no `ready` mark is set and the order is open | the whole balance returns to the `locker`; no half is revealed |
 | `rescueStrayEth()` | anyone | **only after the order is closed** | ETH that arrived outside the usual paths goes to the `locker`; it does NOT touch the fee |
 | `rescueToken(address)` | anyone | **only after the order is closed** | the same for an ERC-20, the recipient is also the `locker` |
 | `status()` | all | always | funded, claimed, refunded, balance - in one call |
-| `termsHash()` | all | always | one conditions identifier for both sides, including the view point, `fee`, the recipient and `claimTip` |
+| `termsHash()` | all | always | one conditions identifier for both sides, including the view point, `fee`, the recipient, `claimTip` and `xmrAmount` |
 
 The roles are symmetric: in a buy the user deposits ETH and the maker takes it; in a sell it is the other way
 round. Both follow one path: there is a `locker` (deposited) and a `claimer` (took by half), and the direction only
@@ -116,6 +116,13 @@ compares it with the recipient the relay publishes before the client funds the o
 
 **The fee is part of the conditions digest** (`termsHash`): both sides sign the same value, so it cannot be slipped in
 after signing. `fee` and `feeRecipient` are also readable from the chain together with the rest of the order.
+
+**The claim tip is a gas gift, not a second fee.** The signed `claimTip` follows the claim gas price, not the sale
+size: the contract accepts any tip that fits in the payout (`amount` on a buy, `amount - fee` on a sell), without a
+share cap. The SDK caps it at twice its estimate of the claim gas. A dead fee recipient (the escrow itself, the
+cashier or the factory) is refused at birth, and `NinseiFeeVault.withdrawTo(to)` lets a credited recipient that
+cannot receive ETH at its own address name a payable destination. The vault itself cannot be a recipient; forced
+ETH stays in the vault and is not part of any recipient's credit.
 
 **`rescueStrayEth()` does not touch the fee.** The fee is credited in `claim()`; after a claim or refund the
 escrow's ordinary balance is zero. This function returns any balance that arrived separately to the `locker`,
@@ -210,6 +217,14 @@ yet".
 **Creation and funding are one transaction.** There is no `fund()` any more: `createOrderAndFund` deploys the clone
 and sends the exact required value in the same call. An order therefore cannot be funded twice, and a refund cannot
 close an empty shell that a later deposit could re-open.
+
+**Clone shape and salt namespace.** Every entry point checks the exact EIP-1167 proxy prefix and epilogue of the
+877-byte clone code; a direct implementation call, a length-only lookalike or a non-canonical 877-byte
+delegatecaller is refused. The guard proves the code shape, not where the clone came from: clients establish
+authenticity against the real factory and deployment manifest. The factory stores salts per locker
+(`escrowBySaltFor(locker, salt)`): another locker cannot consume or poison a salt. The legacy `escrowBySalt(salt)`
+lookup remains for compatible readers and keeps reporting the first funded order, never zero after a second locker
+uses the same salt; each locker's namespace names its own escrow. `xmrAmount` and `salt` are readable from the clone, and `xmrAmount` is part of `termsHash`; a zero `xmrAmount` is refused at birth.
 
 ## Tests
 
