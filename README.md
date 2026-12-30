@@ -336,8 +336,11 @@ and prints one table with chain id, predicted addresses, balance, estimated cost
 CreateX code hash is verified before the table. One `--release-id` and one `--tag` are passed unchanged to every
 network, so every manifest of that release carries the same `release.tag`. If any network is short, nothing is sent
 and every shortfall is named.
-Multi-network RPCs come from `RPC_URL_<CHAINID>` (or `RPC_URL_<NETWORK_SLUG_UPPER>`); `--rpc-url` is single-network
-only. `contracts-mainnet-<network>-*` and `contracts-testnet-<network>-*` tags still resolve per network for old
+Multi-network RPCs come from `RPC_URL_<CHAINID>` or `RPC_URL_<NETWORK_SLUG_UPPER>` where a slug's hyphens become
+underscores (`arbitrum-sepolia` → `RPC_URL_ARBITRUM_SEPOLIA`, or `RPC_URL_421614`); `--rpc-url` is single-network
+only. A reused registry address is shown per network but not required to be identical across networks (the factory
+takes the registry as an order parameter); a new registry created by `--deploy-registry` is required to match on
+every selected network. `contracts-mainnet-<network>-*` and `contracts-testnet-<network>-*` tags still resolve per network for old
 tooling; legacy `contracts-mainnet-*` and `contracts-testnet-*` resolve to Arbitrum One and Arbitrum Sepolia.
 
 The preferred deployment goes through the canonical CreateX contract with a permissioned CREATE2 salt. The same

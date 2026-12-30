@@ -39,8 +39,9 @@ function requestedNetworks(argv) {
   return values;
 }
 const rawNetworks = requestedNetworks(process.argv.slice(2));
+const uniqueRawNetworks = [...new Set(rawNetworks)];
 if (!process.argv.includes("--help") && !process.argv.includes("-h")
-  && (rawNetworks.length > 1 || rawNetworks.some((name) => name === "all"))) {
+  && (uniqueRawNetworks.length > 1 || rawNetworks.includes("all"))) {
   const multi = spawnSync(
     process.execPath,
     [join(dirname(fileURLToPath(import.meta.url)), "deploy-createx-multi.mjs"), ...process.argv.slice(2)],
@@ -67,7 +68,13 @@ function parseArgs(argv) {
     const key = arg.slice(2);
     const next = argv[i + 1];
     if (next !== undefined && !next.startsWith("--")) {
-      options[key] = next;
+      if (key === "network" && next.includes(",")) {
+        const names = next.split(",").map((item) => item.trim()).filter(Boolean);
+        if (new Set(names).size > 1) fail("multiple networks are handled by the coordinator; pass them once");
+        options.network = names[0] || "";
+      } else {
+        options[key] = next;
+      }
       i += 1;
     } else {
       options.flags.add(key);
@@ -83,6 +90,7 @@ if (opts.flags.has("help") || opts.flags.has("h")) {
     + "options: --tag <tag> --account <foundry-account> --private-key-env <ENV> --deploy-registry\n"
     + "         --replace-registry (with --deploy-registry) replace an existing recorded registry deliberately\n"
     + "         --reserve-releases <n> --gas-buffer-bps <n> --broadcast --confirm --skip-verify --require-verify\n"
+    + "         --plan-json       internal preflight-only handoff; returns before broadcast, never combine with --broadcast\n"
     + "         --resume          resume after a broadcast using the existing broadcast file\n"
     + "         --verify-only     verify the sources in the existing manifest (no RPC, no broadcast)",
   );
@@ -114,6 +122,9 @@ if (!verifyOnly) {
   if (!Number.isSafeInteger(reserveReleases) || reserveReleases < 1) fail("--reserve-releases must be a positive integer");
   if (!Number.isSafeInteger(gasBufferBps) || gasBufferBps < 0) fail("--gas-buffer-bps must be a non-negative integer");
   if (replaceRegistry && !deployRegistry) fail("--replace-registry requires --deploy-registry");
+  if (opts.flags.has("plan-json") && (broadcast || confirm)) {
+    fail("--plan-json is a preflight-only internal option and cannot be combined with --broadcast/--confirm");
+  }
 }
 
 let rpcId = 1;
@@ -406,6 +417,9 @@ async function main() {
     const shortfall = required > balance ? required - balance : 0n;
     const verifyConfig = network.verify;
     const verifyKeyReady = !verifyConfig?.apiKeyEnv || Boolean(process.env[verifyConfig.apiKeyEnv]);
+    if (!skipVerify && network.releasePrefix === "contracts-mainnet" && !verifyConfig) {
+      throw new Error(`${networkName} has no verify config; add it to tools/evm-networks.json or pass --skip-verify deliberately`);
+    }
     if (opts.flags.has("plan-json")) {
       const plan = {
         network: networkName,
