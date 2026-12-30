@@ -66,7 +66,9 @@ function inspectKey(home, keyPath, expectedPrimary = EXPECTED_PRIMARY, expectedS
   }
   const imported = gpg(home, ["--import", keyPath]);
   if (imported.status !== 0) return [`cannot import ${keyPath}: ${(imported.stderr || "").trim().slice(0, 300)}`];
-  const listed = gpg(home, ["--with-colons", "--list-keys", expectedPrimary]);
+  const listed = gpg(home, ["--with-colons", "--list-keys"]);
+  // List the whole keyring, not just expectedPrimary: the public key file must contain exactly the pinned primary
+  // and one signing subkey, and an extra key in the same file is a shape defect.
   if (listed.status !== 0) return [`cannot list ${keyPath}: ${(listed.stderr || "").trim().slice(0, 300)}`];
   const keys = parseKeyList(listed.stdout);
   const primaries = keys.filter((key) => key.kind === "pub");
@@ -218,8 +220,15 @@ function selfTest() {
       "a signature by another key is refused");
     const missing = verifyDetached(verifyHome, manifest, manifest + ".missing.asc", signer.primary, signer.subkey);
     ok(missing.length > 0 && missing[0].includes("missing detached signature"), "a missing signature is refused");
-    const realKeyProblems = inspectKey(verifyHome, join(ROOT, KEY_FILE));
+    const realKeyHome = makeTempHome();
+    homes.push(realKeyHome);
+    const realKeyProblems = inspectKey(realKeyHome, join(ROOT, KEY_FILE));
     ok(realKeyProblems.length === 0, "release-key.asc has the pinned Ninsei Labs fingerprints", realKeyProblems.join("; "));
+    const cliManifest = join(verifyHome, "cli-unsigned.json");
+    writeFileSync(cliManifest, "{\"network\":\"cli\"}\n", "utf8");
+    const cli = spawnSync(process.execPath, [fileURLToPath(import.meta.url), "--manifest", cliManifest], { encoding: "utf8" });
+    ok(cli.status !== 0 && (cli.stdout + cli.stderr).includes("missing detached signature"),
+      "--manifest CLI refuses an unsigned manifest", (cli.stdout + cli.stderr).trim().slice(0, 300));
   } catch (error) {
     failures.push("self-test threw: " + (error && error.message ? error.message : String(error)));
   } finally {
