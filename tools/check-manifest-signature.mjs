@@ -85,7 +85,16 @@ function inspectKey(home, keyPath, expectedPrimary = EXPECTED_PRIMARY, expectedS
 
 function verifyDetached(home, manifestPath, signaturePath, expectedPrimary = EXPECTED_PRIMARY, expectedSubkey = EXPECTED_SUBKEY) {
   if (!existsSync(signaturePath)) return [`missing detached signature ${signaturePath}`];
-  const verified = gpg(home, ["--status-fd=1", "--verify", signaturePath, manifestPath]);
+  // A Windows checkout may turn the committed LF bytes into CRLF. The signature covers the committed LF bytes, so
+  // verify the normalized copy rather than rejecting a correct signature for a line-ending conversion.
+  const scratch = join(home, "manifest-" + process.pid + "-" + Math.random().toString(16).slice(2) + ".json");
+  writeFileSync(scratch, readFileSync(manifestPath, "utf8").replace(/\r\n/g, "\n"), "utf8");
+  let verified;
+  try {
+    verified = gpg(home, ["--status-fd=1", "--verify", signaturePath, scratch]);
+  } finally {
+    try { rmSync(scratch, { force: true }); } catch { /* best effort */ }
+  }
   if (verified.status !== 0) {
     const detail = `${verified.stdout || ""}\n${verified.stderr || ""}`.trim().split(/\r?\n/).slice(-3).join(" ");
     return [`signature verification failed for ${manifestPath}: ${detail.slice(0, 300)}`];
@@ -231,6 +240,7 @@ function main() {
   if (args.includes("--self-test")) return selfTest();
   if (args.includes("--help") || args.includes("-h")) {
     console.log("usage: node tools/check-manifest-signature.mjs --base <sha> --head <sha>");
+    console.log("       node tools/check-manifest-signature.mjs --manifest <file> [...]");
     console.log("       node tools/check-manifest-signature.mjs --self-test");
     return undefined;
   }
@@ -238,6 +248,41 @@ function main() {
     const index = args.indexOf(flag);
     return index === -1 ? null : args[index + 1];
   };
+  const named = [];
+  for (let index = 0; index < args.length; index += 1) {
+    if (args[index] === "--manifest") {
+      if (!args[index + 1] || args[index + 1].startsWith("--")) {
+        console.error("::error::--manifest needs a file path");
+        process.exitCode = 1;
+        return undefined;
+      }
+      named.push(resolve(ROOT, args[index + 1]));
+      index += 1;
+    }
+  }
+  if (named.length) {
+    const home = makeTempHome();
+    try {
+      const problems = [...inspectKey(home, join(ROOT, KEY_FILE))];
+      for (const manifestPath of named) {
+        if (!existsSync(manifestPath)) {
+          problems.push(`${manifestPath}: manifest does not exist`);
+          continue;
+        }
+        const verified = verifyDetached(home, manifestPath, manifestPath + ".asc");
+        if (verified.length) problems.push(`${manifestPath}: ${verified.join("; ")}`);
+        else console.log(`manifest signature: ${manifestPath} ok`);
+      }
+      if (problems.length) {
+        console.error("::error::manifest signatures are not acceptable:");
+        for (const problem of problems) console.error("  - " + problem);
+        process.exitCode = 1;
+      }
+      return undefined;
+    } finally {
+      try { rmSync(home, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }); } catch { /* Windows handle */ }
+    }
+  }
   const base = valueOf("--base") || process.env.BASE_SHA || "";
   const head = valueOf("--head") || process.env.HEAD_SHA || "HEAD";
   if (!base) {
