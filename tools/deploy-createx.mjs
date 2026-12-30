@@ -25,6 +25,29 @@ import { readReusableRegistry } from "./manifest-registry.mjs";
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const NETWORKS = JSON.parse(readFileSync(join(ROOT, "tools", "evm-networks.json"), "utf8"));
+
+// A multi-network invocation is handled by a coordinator that preflights every network before sending anything.
+// The dispatch is synchronous and happens before any RPC handle exists, so process.exit is safe on Windows too.
+function requestedNetworks(argv) {
+  const values = [];
+  for (let i = 0; i < argv.length; i += 1) {
+    if (argv[i] === "--network" && argv[i + 1] !== undefined && !argv[i + 1].startsWith("--")) {
+      values.push(...argv[i + 1].split(",").map((item) => item.trim()).filter(Boolean));
+      i += 1;
+    }
+  }
+  return values;
+}
+const rawNetworks = requestedNetworks(process.argv.slice(2));
+if (!process.argv.includes("--help") && !process.argv.includes("-h")
+  && (rawNetworks.length > 1 || rawNetworks.some((name) => name === "all"))) {
+  const multi = spawnSync(
+    process.execPath,
+    [join(dirname(fileURLToPath(import.meta.url)), "deploy-createx-multi.mjs"), ...process.argv.slice(2)],
+    { stdio: "inherit" },
+  );
+  process.exit(multi.status ?? 1);
+}
 const SELECTOR = {
   cashier: "0xed740e97",
   implementation: "0x5c60da1b",
@@ -368,13 +391,41 @@ async function main() {
       + (predicted.registry ? `, registry ${registryGasEstimate} (buffered ${registryGas})` : "")
       + `; gasPrice ${gasPrice}`);
     console.log(`estimated cost: ${formatNative(cost, token)}; required (${reserveReleases} release(s)): ${formatNative(required, token)}`);
-    if (balance < required) {
-      throw new Error(`shortfall on ${networkName}: need ${formatNative(required, token)}, have ${formatNative(balance, token)}, missing ${formatNative(required - balance, token)}`);
-    }
-    console.log("shortfall: none");
-
+    const shortfall = required > balance ? required - balance : 0n;
     const verifyConfig = network.verify;
     const verifyKeyReady = !verifyConfig?.apiKeyEnv || Boolean(process.env[verifyConfig.apiKeyEnv]);
+    if (opts.flags.has("plan-json")) {
+      const plan = {
+        network: networkName,
+        chainId,
+        gasToken: token,
+        deployer,
+        releaseId,
+        tag,
+        balance: balance.toString(),
+        balanceHuman: formatNative(balance, token),
+        estimatedCost: cost.toString(),
+        estimatedCostHuman: formatNative(cost, token),
+        required: required.toString(),
+        requiredHuman: formatNative(required, token),
+        shortfall: shortfall.toString(),
+        shortfallHuman: formatNative(shortfall, token),
+        factory: predicted.factory.address,
+        factoryRawSalt: predicted.factory.rawSalt,
+        factoryGuardedSalt: predicted.factory.guardedSalt,
+        registry: predicted.registry ? predicted.registry.address : reusedRegistry.address,
+        registryNew: Boolean(predicted.registry),
+        verifyConfigured: Boolean(verifyConfig),
+        verifyKeyReady,
+        createxCodeHashOk: true,
+      };
+      console.log(`__PLAN__${JSON.stringify(plan)}`);
+      return;
+    }
+    if (shortfall > 0n) {
+      throw new Error(`shortfall on ${networkName}: need ${formatNative(required, token)}, have ${formatNative(balance, token)}, missing ${formatNative(shortfall, token)}`);
+    }
+    console.log("shortfall: none");
     if (requireVerify && (skipVerify || !verifyConfig || !verifyKeyReady)) {
       throw new Error(`verification required but not ready for ${networkName}`);
     }
