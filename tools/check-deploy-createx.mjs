@@ -17,17 +17,21 @@ const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const DEPLOYER = "0xf39Fd6e51aad88F6F4ce6aB8827279cffFb92266";
 const ANVIL_PK = "0xac0974bec39a17e36ba4a6b4d238ff944bacb478cbed5efcae784d7bf4f2ff80";
 const manifestPath = join(ROOT, "deployments", "evm", "arbitrum-sepolia.json");
+const arbitrumManifestPath = join(ROOT, "deployments", "evm", "arbitrum.json");
 const archiveDir = join(ROOT, "deployments", "archive");
 const broadcastDir = join(ROOT, "broadcast", "DeployCreateX.s.sol", "421614");
+const arbitrumBroadcastDir = join(ROOT, "broadcast", "DeployCreateX.s.sol", "42161");
 const createxCode = readFileSync(join(ROOT, "tools", "fixtures", "createx-runtime.hex"), "utf8").trim();
 const originalManifest = existsSync(manifestPath) ? readFileSync(manifestPath) : null;
+const originalArbitrumManifest = existsSync(arbitrumManifestPath) ? readFileSync(arbitrumManifestPath) : null;
 const archiveBefore = existsSync(archiveDir) ? new Set(readdirSync(archiveDir)) : new Set();
-const broadcastExisted = existsSync(broadcastDir);
+const broadcastExisted = [broadcastDir, arbitrumBroadcastDir].map((dir) => [dir, existsSync(dir)]);
 const baseEnv = { ...process.env, ANVIL_PK };
 delete baseEnv.ARBISCAN_API_KEY;
 delete baseEnv.ETHERSCAN_API_KEY;
 delete baseEnv.VERIFIER_API_KEY;
 
+const children = [];
 let child;
 let rpcUrl;
 let rpcId = 1;
@@ -36,8 +40,8 @@ function fail(message) {
   throw new Error(message);
 }
 
-async function rpc(method, params = []) {
-  const response = await fetch(rpcUrl, {
+async function rpcAt(url, method, params = []) {
+  const response = await fetch(url, {
     method: "POST",
     headers: { "content-type": "application/json" },
     body: JSON.stringify({ jsonrpc: "2.0", id: rpcId++, method, params }),
@@ -46,6 +50,24 @@ async function rpc(method, params = []) {
   const body = await response.json();
   if (body.error) fail(`${method}: ${body.error.message || JSON.stringify(body.error)}`);
   return body.result;
+}
+
+async function rpc(method, params = []) {
+  return await rpcAt(rpcUrl, method, params);
+}
+
+async function startAnvil(chainId) {
+  const port = await freePort();
+  const url = `http://127.0.0.1:${port}`;
+  const anvil = spawn(foundryBin("anvil"), ["--chain-id", String(chainId), "--port", String(port), "--silent"], {
+    cwd: ROOT,
+    stdio: "ignore",
+  });
+  children.push(anvil);
+  await waitForRpc(url);
+  assert(Number(BigInt(await rpcAt(url, "eth_chainId"))) === chainId, `anvil chain id is not ${chainId}`);
+  await rpcAt(url, "anvil_setCode", ["0xba5Ed099633D3B313e4D5F7bdc1305d3c28ba5Ed", createxCode]);
+  return { anvil, url };
 }
 
 async function freePort() {
@@ -59,10 +81,10 @@ async function freePort() {
   });
 }
 
-async function waitForRpc() {
+async function waitForRpc(url) {
   for (let i = 0; i < 100; i += 1) {
     try {
-      await rpc("eth_chainId");
+      await rpcAt(url, "eth_chainId");
       return;
     } catch {
       await new Promise((resolveWait) => setTimeout(resolveWait, 100));
@@ -91,15 +113,9 @@ function assert(condition, message) {
 
 async function main() {
   assert(keccakHex(createxCode) === CREATEX_RUNTIME_CODEHASH, "CreateX fixture hash differs from the pinned runtime code hash");
-  const port = await freePort();
-  rpcUrl = `http://127.0.0.1:${port}`;
-  child = spawn(foundryBin("anvil"), ["--chain-id", "421614", "--port", String(port), "--silent"], {
-    cwd: ROOT,
-    stdio: "ignore",
-  });
-  await waitForRpc();
-  assert(Number(BigInt(await rpc("eth_chainId"))) === 421614, "anvil chain id is not 421614");
-  await rpc("anvil_setCode", ["0xba5Ed099633D3B313e4D5F7bdc1305d3c28ba5Ed", createxCode]);
+  const firstAnvil = await startAnvil(421614);
+  child = firstAnvil.anvil;
+  rpcUrl = firstAnvil.url;
 
   const base = [
     "--network", "arbitrum-sepolia",
@@ -162,6 +178,61 @@ async function main() {
     encoding: "utf8",
   });
   assert(manifestCheck.status === 0, `manifest check failed: ${(manifestCheck.stdout + manifestCheck.stderr).slice(-1500)}`);
+
+  const multiScript = join(ROOT, "tools", "deploy-createx-multi.mjs");
+  if (existsSync(multiScript)) {
+    console.log("multi: preflight, shortfall refusal, two-network broadcast");
+    const secondAnvil = await startAnvil(42161);
+    const multiEnv = { RPC_URL_421614: rpcUrl, RPC_URL_42161: secondAnvil.url };
+    const multiBase = [
+      "--network", "arbitrum-sepolia,arbitrum",
+      "--deployer", DEPLOYER,
+      "--release-id", "anvil-ci-multi-1",
+      "--tag", "contracts-mainnet-anvil-ci",
+      "--private-key-env", "ANVIL_PK",
+      "--deploy-registry", "--replace-registry",
+      "--skip-verify",
+    ];
+    const preflight = runDeploy(multiBase, multiEnv);
+    assert(preflight.includes("dry run: nothing was sent"), "multi dry run reports no send");
+    assert(preflight.includes("arbitrum-sepolia") && preflight.includes("arbitrum"), "multi table lists both networks");
+    const secondRpc = secondAnvil.url;
+    assert(BigInt(await rpcAt(secondRpc, "eth_getTransactionCount", [DEPLOYER, "latest"])) === 0n, "multi dry run sends nothing");
+
+    await rpcAt(secondRpc, "anvil_setBalance", [DEPLOYER, "0x0"]);
+    const short = spawnSync(
+      process.execPath,
+      [join(ROOT, "tools", "deploy-createx.mjs"), ...multiBase],
+      { cwd: ROOT, env: { ...baseEnv, ...multiEnv }, encoding: "utf8", timeout: 240000 },
+    );
+    const shortOutput = `${short.stdout}${short.stderr}`;
+    assert(short.status !== 0 && shortOutput.includes("shortfall") && shortOutput.includes("arbitrum"), "multi refuses a short network");
+    assert(BigInt(await rpcAt(secondRpc, "eth_getTransactionCount", [DEPLOYER, "latest"])) === 0n, "shortfall sends nothing");
+    await rpcAt(secondRpc, "anvil_setBalance", [DEPLOYER, "0x21e19e0c9bab2400000"]);
+
+    const broadcastOutput = runDeploy([...multiBase, "--broadcast", "--confirm"], multiEnv);
+    assert(broadcastOutput.includes("deployed 2 network(s)"), "multi broadcast completes both networks");
+    const sepoliaManifest = JSON.parse(readFileSync(manifestPath, "utf8"));
+    const arbitrumManifest = JSON.parse(readFileSync(arbitrumManifestPath, "utf8"));
+    assert(sepoliaManifest.release.tag === "contracts-mainnet-anvil-ci", "multi sepolia tag");
+    assert(arbitrumManifest.release.tag === "contracts-mainnet-anvil-ci", "multi arbitrum tag");
+    assert(
+      sepoliaManifest.artifacts.factory.address.toLowerCase() === arbitrumManifest.artifacts.factory.address.toLowerCase(),
+      "multi factory address is identical across networks",
+    );
+    assert(
+      sepoliaManifest.artifacts.registry.address.toLowerCase() === arbitrumManifest.artifacts.registry.address.toLowerCase(),
+      "multi registry address is identical across networks",
+    );
+    assert(
+      sepoliaManifest.transactions.some((entry) => entry.contract === "NinseiMakerRegistry")
+        && arbitrumManifest.transactions.some((entry) => entry.contract === "NinseiMakerRegistry"),
+      "multi broadcast deployed the registry on both networks",
+    );
+    console.log("multi-network: all checks passed");
+  } else {
+    console.log("multi-network: coordinator is not in this base; skipped (merge the multi-network PR first)");
+  }
   console.log("createx deploy: all checks passed");
 }
 
@@ -171,15 +242,19 @@ try {
   console.error(`::error::${error.message || error}`);
   process.exitCode = 1;
 } finally {
-  if (child) {
-    try { child.kill(); } catch { /* best effort */ }
+  for (const anvil of children) {
+    try { anvil.kill(); } catch { /* best effort */ }
   }
   if (originalManifest) writeFileSync(manifestPath, originalManifest);
   else if (existsSync(manifestPath)) rmSync(manifestPath, { force: true });
+  if (originalArbitrumManifest) writeFileSync(arbitrumManifestPath, originalArbitrumManifest);
+  else if (existsSync(arbitrumManifestPath)) rmSync(arbitrumManifestPath, { force: true });
   if (existsSync(archiveDir)) {
     for (const name of readdirSync(archiveDir)) {
       if (!archiveBefore.has(name)) rmSync(join(archiveDir, name), { force: true });
     }
   }
-  if (!broadcastExisted && existsSync(broadcastDir)) rmSync(broadcastDir, { recursive: true, force: true });
+  for (const [dir, existed] of broadcastExisted) {
+    if (!existed && existsSync(dir)) rmSync(dir, { recursive: true, force: true });
+  }
 }
