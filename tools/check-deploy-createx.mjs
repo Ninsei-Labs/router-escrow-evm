@@ -24,12 +24,42 @@ const arbitrumBroadcastDir = join(ROOT, "broadcast", "DeployCreateX.s.sol", "421
 const createxCode = readFileSync(join(ROOT, "tools", "fixtures", "createx-runtime.hex"), "utf8").trim();
 const originalManifest = existsSync(manifestPath) ? readFileSync(manifestPath) : null;
 const originalArbitrumManifest = existsSync(arbitrumManifestPath) ? readFileSync(arbitrumManifestPath) : null;
-const archiveBefore = existsSync(archiveDir) ? new Set(readdirSync(archiveDir)) : new Set();
-const broadcastExisted = [broadcastDir, arbitrumBroadcastDir].map((dir) => [dir, existsSync(dir)]);
+
+function snapshotDir(dir) {
+  if (!existsSync(dir)) return null;
+  const files = new Map();
+  const walk = (relative = "") => {
+    for (const entry of readdirSync(join(dir, relative), { withFileTypes: true })) {
+      const next = relative ? join(relative, entry.name) : entry.name;
+      if (entry.isDirectory()) walk(next);
+      else files.set(next, readFileSync(join(dir, next)));
+    }
+  };
+  walk();
+  return files;
+}
+function restoreDir(dir, snapshot) {
+  if (existsSync(dir)) rmSync(dir, { recursive: true, force: true });
+  if (!snapshot) return;
+  mkdirSync(dir, { recursive: true });
+  for (const [relative, content] of snapshot) {
+    mkdirSync(dirname(join(dir, relative)), { recursive: true });
+    writeFileSync(join(dir, relative), content);
+  }
+}
+const archiveSnapshot = existsSync(archiveDir)
+  ? new Map(readdirSync(archiveDir).map((name) => [name, readFileSync(join(archiveDir, name))]))
+  : null;
+const broadcastSnapshots = new Map([broadcastDir, arbitrumBroadcastDir].map((dir) => [dir, snapshotDir(dir)]));
 const baseEnv = { ...process.env, ANVIL_PK };
-delete baseEnv.ARBISCAN_API_KEY;
-delete baseEnv.ETHERSCAN_API_KEY;
-delete baseEnv.VERIFIER_API_KEY;
+for (const key of Object.keys(baseEnv)) {
+  if (key.startsWith("RPC_URL_") || [
+    "ARBISCAN_API_KEY", "ETHERSCAN_API_KEY", "VERIFIER_API_KEY",
+    "BROADCAST", "CONFIRM", "DEPLOY_REGISTRY", "REPLACE_REGISTRY", "RELEASE_ID", "TAG",
+    "RPC_URL", "SKIP_VERIFY", "REQUIRE_VERIFY", "NETWORK", "NETWORKS",
+    "RESERVE_RELEASES", "GAS_BUFFER_BPS", "DEPLOYER",
+  ].includes(key)) delete baseEnv[key];
+}
 
 const children = [];
 let child;
@@ -126,6 +156,20 @@ async function main() {
     "--private-key-env", "ANVIL_PK",
     "--skip-verify",
   ];
+  const multiScript = join(ROOT, "tools", "deploy-createx-multi.mjs");
+  const multiPresent = existsSync(multiScript);
+  if (multiPresent) {
+    console.log("guard: registry replacement requires --replace-registry");
+    const before = readFileSync(manifestPath);
+    const refused = spawnSync(
+      process.execPath,
+      [join(ROOT, "tools", "deploy-createx.mjs"), ...base, "--deploy-registry"],
+      { cwd: ROOT, env: baseEnv, encoding: "utf8", timeout: 240000 },
+    );
+    const refusedOutput = `${refused.stdout}${refused.stderr}`;
+    assert(refused.status !== 0 && refusedOutput.includes("replace-registry"), "deploy-registry without replace-registry is refused");
+    assert(readFileSync(manifestPath).equals(before), "refused registry replacement leaves the manifest untouched");
+  }
 
   console.log("deploy: factory + registry");
   runDeploy([...base, "--deploy-registry", "--replace-registry", "--broadcast", "--confirm"]);
@@ -179,8 +223,7 @@ async function main() {
   });
   assert(manifestCheck.status === 0, `manifest check failed: ${(manifestCheck.stdout + manifestCheck.stderr).slice(-1500)}`);
 
-  const multiScript = join(ROOT, "tools", "deploy-createx-multi.mjs");
-  if (existsSync(multiScript)) {
+  if (multiPresent) {
     console.log("multi: preflight, shortfall refusal, two-network broadcast");
     const secondAnvil = await startAnvil(42161);
     const multiEnv = { RPC_URL_421614: rpcUrl, RPC_URL_42161: secondAnvil.url };
@@ -193,11 +236,29 @@ async function main() {
       "--deploy-registry", "--replace-registry",
       "--skip-verify",
     ];
+    const firstNonceBefore = BigInt(await rpc("eth_getTransactionCount", [DEPLOYER, "latest"]));
     const preflight = runDeploy(multiBase, multiEnv);
     assert(preflight.includes("dry run: nothing was sent"), "multi dry run reports no send");
     assert(preflight.includes("arbitrum-sepolia") && preflight.includes("arbitrum"), "multi table lists both networks");
     const secondRpc = secondAnvil.url;
-    assert(BigInt(await rpcAt(secondRpc, "eth_getTransactionCount", [DEPLOYER, "latest"])) === 0n, "multi dry run sends nothing");
+    assert(BigInt(await rpc("eth_getTransactionCount", [DEPLOYER, "latest"])) === firstNonceBefore, "multi dry run sends nothing on the first network");
+    assert(BigInt(await rpcAt(secondRpc, "eth_getTransactionCount", [DEPLOYER, "latest"])) === 0n, "multi dry run sends nothing on the second network");
+
+    const allLimited = spawnSync(
+      process.execPath,
+      [
+        join(ROOT, "tools", "deploy-createx.mjs"),
+        "--network", "all",
+        "--deployer", DEPLOYER,
+        "--release-id", "anvil-ci-all",
+        "--tag", "contracts-mainnet-anvil-ci",
+        "--deploy-registry", "--replace-registry",
+        "--skip-verify",
+      ],
+      { cwd: ROOT, env: { ...baseEnv, ...multiEnv }, encoding: "utf8", timeout: 120000 },
+    );
+    const allOutput = `${allLimited.stdout}${allLimited.stderr}`;
+    assert(allLimited.status !== 0 && allOutput.includes("arbitrum") && !allOutput.includes("arbitrum-sepolia"), "all expands to mainnet networks and excludes the testnet");
 
     await rpcAt(secondRpc, "anvil_setBalance", [DEPLOYER, "0x0"]);
     const short = spawnSync(
@@ -207,7 +268,8 @@ async function main() {
     );
     const shortOutput = `${short.stdout}${short.stderr}`;
     assert(short.status !== 0 && shortOutput.includes("shortfall") && shortOutput.includes("arbitrum"), "multi refuses a short network");
-    assert(BigInt(await rpcAt(secondRpc, "eth_getTransactionCount", [DEPLOYER, "latest"])) === 0n, "shortfall sends nothing");
+    assert(BigInt(await rpc("eth_getTransactionCount", [DEPLOYER, "latest"])) === firstNonceBefore, "shortfall sends nothing on the first network");
+    assert(BigInt(await rpcAt(secondRpc, "eth_getTransactionCount", [DEPLOYER, "latest"])) === 0n, "shortfall sends nothing on the second network");
     await rpcAt(secondRpc, "anvil_setBalance", [DEPLOYER, "0x21e19e0c9bab2400000"]);
 
     const broadcastOutput = runDeploy([...multiBase, "--broadcast", "--confirm"], multiEnv);
@@ -249,12 +311,14 @@ try {
   else if (existsSync(manifestPath)) rmSync(manifestPath, { force: true });
   if (originalArbitrumManifest) writeFileSync(arbitrumManifestPath, originalArbitrumManifest);
   else if (existsSync(arbitrumManifestPath)) rmSync(arbitrumManifestPath, { force: true });
-  if (existsSync(archiveDir)) {
+  if (archiveSnapshot) {
+    mkdirSync(archiveDir, { recursive: true });
+    for (const [name, content] of archiveSnapshot) writeFileSync(join(archiveDir, name), content);
     for (const name of readdirSync(archiveDir)) {
-      if (!archiveBefore.has(name)) rmSync(join(archiveDir, name), { force: true });
+      if (!archiveSnapshot.has(name)) rmSync(join(archiveDir, name), { force: true });
     }
+  } else if (existsSync(archiveDir)) {
+    rmSync(archiveDir, { recursive: true, force: true });
   }
-  for (const [dir, existed] of broadcastExisted) {
-    if (!existed && existsSync(dir)) rmSync(dir, { recursive: true, force: true });
-  }
+  for (const [dir, snapshot] of broadcastSnapshots) restoreDir(dir, snapshot);
 }
