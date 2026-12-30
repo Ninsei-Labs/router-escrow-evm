@@ -58,7 +58,9 @@ if (opts.flags.has("help") || opts.flags.has("h")) {
   console.log(
     "usage: node tools/deploy-createx.mjs --network <slug> --deployer <address> --release-id <id> --rpc-url <url> [options]\n"
     + "options: --tag <tag> --account <foundry-account> --private-key-env <ENV> --deploy-registry\n"
-    + "         --reserve-releases <n> --gas-buffer-bps <n> --broadcast --confirm --skip-verify --require-verify",
+    + "         --reserve-releases <n> --gas-buffer-bps <n> --broadcast --confirm --skip-verify --require-verify\n"
+    + "         --resume          resume after a broadcast using the existing broadcast file\n"
+    + "         --verify-only     verify the sources in the existing manifest (no RPC, no broadcast)",
   );
   process.exit(0);
 }
@@ -68,21 +70,25 @@ if (!networkName) fail("--network is required");
 const network = NETWORKS[networkName];
 if (!network) fail(`unknown network: ${networkName} (see tools/evm-networks.json)`);
 const chainId = Number(network.chainId);
-const rpcUrl = opts["rpc-url"] || process.env.RPC_URL || process.env[`RPC_URL_${chainId}`] || process.env[`RPC_URL_${networkName.toUpperCase().replace(/[^A-Z0-9]/g, "_")}`];
-if (!rpcUrl) fail("no RPC URL: pass --rpc-url or set RPC_URL");
+const verifyOnly = opts.flags.has("verify-only");
+const resume = opts.flags.has("resume");
+const rpcUrl = opts["rpc-url"] || process.env.RPC_URL || process.env[`RPC_URL_${chainId}`] || process.env[`RPC_URL_${networkName.toUpperCase().replace(/[^A-Z0-9]/g, "_")}`] || "";
 const deployer = (opts.deployer || process.env.DEPLOYER || "").toLowerCase();
-if (!/^0x[0-9a-f]{40}$/.test(deployer)) fail("no deployer: pass --deployer or set DEPLOYER");
 const releaseId = opts["release-id"] || process.env.RELEASE_ID || "";
-if (!releaseId) fail("no release id: pass --release-id or set RELEASE_ID");
 const deployRegistry = opts.flags.has("deploy-registry") || String(process.env.DEPLOY_REGISTRY || "").toLowerCase() === "true";
 const reserveReleases = Number(opts["reserve-releases"] || process.env.RESERVE_RELEASES || 1);
-if (!Number.isSafeInteger(reserveReleases) || reserveReleases < 1) fail("--reserve-releases must be a positive integer");
 const gasBufferBps = Number(opts["gas-buffer-bps"] || process.env.GAS_BUFFER_BPS || 2500);
-if (!Number.isSafeInteger(gasBufferBps) || gasBufferBps < 0) fail("--gas-buffer-bps must be a non-negative integer");
 const broadcast = opts.flags.has("broadcast") || process.env.BROADCAST === "true";
 const confirm = opts.flags.has("confirm") || process.env.CONFIRM === "true";
 const skipVerify = opts.flags.has("skip-verify");
 const requireVerify = opts.flags.has("require-verify");
+if (!verifyOnly) {
+  if (!rpcUrl) fail("no RPC URL: pass --rpc-url or set RPC_URL");
+  if (!/^0x[0-9a-f]{40}$/.test(deployer)) fail("no deployer: pass --deployer or set DEPLOYER");
+  if (!releaseId) fail("no release id: pass --release-id or set RELEASE_ID");
+  if (!Number.isSafeInteger(reserveReleases) || reserveReleases < 1) fail("--reserve-releases must be a positive integer");
+  if (!Number.isSafeInteger(gasBufferBps) || gasBufferBps < 0) fail("--gas-buffer-bps must be a non-negative integer");
+}
 
 let rpcId = 1;
 async function rpc(method, params = []) {
@@ -102,11 +108,27 @@ const addressFromWord = (word) => `0x${strip(word).padStart(64, "0").slice(-40)}
 const hexQuantity = (value) => `0x${BigInt(value).toString(16)}`;
 const formatNative = (wei, token) => `${Number(wei) / 1e18} ${token}`;
 
-function parseTomlCompiler() {
+function readBuildSettings() {
   const text = readFileSync(join(ROOT, "foundry.toml"), "utf8");
-  const match = /solc_version\s*=\s*"([^"]+)"/.exec(text);
-  if (!match) throw new Error("foundry.toml has no solc_version");
-  return match[1];
+  const solcMatch = /solc_version\s*=\s*"([^"]+)"/.exec(text);
+  if (!solcMatch) throw new Error("foundry.toml has no solc_version");
+  const runsMatch = /optimizer_runs\s*=\s*(\d+)/.exec(text);
+  const viaIrMatch = /via_ir\s*=\s*(true|false)/.exec(text);
+  return {
+    solc: solcMatch[1],
+    optimizerRuns: runsMatch ? Number(runsMatch[1]) : 200,
+    viaIr: viaIrMatch ? viaIrMatch[1] === "true" : false,
+  };
+}
+
+function redactRpc(url) {
+  try {
+    const parsed = new URL(url);
+    const path = parsed.pathname && parsed.pathname !== "/" ? "/<redacted>" : "";
+    return `${parsed.protocol}//${parsed.host}${path}`;
+  } catch {
+    return "<redacted RPC URL>";
+  }
 }
 
 function gitHead() {
@@ -178,7 +200,7 @@ function txHashesFromBroadcast(run) {
   return [...hashes];
 }
 
-async function verifySources({ addresses, compiler, manifestWritten }) {
+async function verifySources({ addresses, build }) {
   if (skipVerify) {
     console.log("verify: skipped (--skip-verify)");
     return;
@@ -189,8 +211,8 @@ async function verifySources({ addresses, compiler, manifestWritten }) {
     if (requireVerify) throw new Error(`verification required but ${networkName} has no verify config`);
     return;
   }
-  const key = process.env[config.apiKeyEnv];
-  if (!key) {
+  const key = config.apiKeyEnv ? process.env[config.apiKeyEnv] : "";
+  if (config.apiKeyEnv && !key) {
     console.log(`verify: skipped: ${config.apiKeyEnv} is not set`);
     if (requireVerify) throw new Error(`verification required but ${config.apiKeyEnv} is not set`);
     return;
@@ -203,8 +225,10 @@ async function verifySources({ addresses, compiler, manifestWritten }) {
   if (addresses.registry && !addresses.registryReused) {
     targets.push(["NinseiMakerRegistry.sol:NinseiMakerRegistry", addresses.registry]);
   }
-  if (!manifestWritten) console.log("verify: manifest not written in dry run; no verification sent");
-  if (!manifestWritten) return;
+  if (addresses.includeReusedRegistry && addresses.registry) {
+    targets.push(["NinseiMakerRegistry.sol:NinseiMakerRegistry", addresses.registry]);
+  }
+  const timeoutMs = Number(opts["verify-timeout-ms"] || process.env.VERIFY_TIMEOUT_MS || 1900000);
   let failed = 0;
   for (const [contract, address] of targets) {
     const args = [
@@ -216,20 +240,27 @@ async function verifySources({ addresses, compiler, manifestWritten }) {
       "--verifier",
       config.verifier,
       "--compiler-version",
-      compiler,
+      build.solc,
       "--num-of-optimizations",
-      "200",
-      "--via-ir",
+      String(build.optimizerRuns),
       "--watch",
+      "--retries",
+      "120",
+      "--delay",
+      "15",
     ];
+    if (build.viaIr) args.push("--via-ir");
     if (config.verifierUrl) args.push("--verifier-url", config.verifierUrl);
     const env = { ...process.env };
-    if (config.verifier === "etherscan") env.ETHERSCAN_API_KEY = key;
-    else env.VERIFIER_API_KEY = key;
-    if (config.apiKeyEnv) env.ETHERSCAN_API_KEY = key; // foundry's default for etherscan-style APIs
-    console.log(`verify: ${contract} at ${address}`);
-    const result = spawnSync(foundryBin("forge"), args, { cwd: ROOT, env, encoding: "utf8" });
-    if (result.status !== 0) {
+    if (config.apiKeyEnv) env[config.apiKeyEnv] = key;
+    if (config.verifier === "etherscan" && key) env.ETHERSCAN_API_KEY = key;
+    if (config.verifier !== "etherscan" && key) env.VERIFIER_API_KEY = key;
+    console.log(`verify: ${contract} at ${address} (retries 120, delay 15s, timeout ${Math.round(timeoutMs / 1000)}s)`);
+    const result = spawnSync(foundryBin("forge"), args, { cwd: ROOT, env, encoding: "utf8", timeout: timeoutMs });
+    if (result.error) {
+      failed += 1;
+      console.log(`  verify failed: ${result.error.message}`);
+    } else if (result.status !== 0) {
       failed += 1;
       console.log(`  verify failed (${result.status}): ${(result.stdout + result.stderr).trim().slice(-1200)}`);
     } else {
@@ -237,13 +268,43 @@ async function verifySources({ addresses, compiler, manifestWritten }) {
     }
   }
   if (failed) {
-    throw new Error(`source verification failed for ${failed} contract(s); manifest was written, re-run verify after fixing the explorer/API key`);
+    throw new Error(
+      `source verification failed for ${failed} contract(s); manifest was written. Re-run: `
+      + `node tools/deploy-createx.mjs --network ${networkName} --verify-only --require-verify`
+    );
   }
 }
 
 async function main() {
   console.log(`network: ${networkName} (chain ${chainId}, gas ${network.gasToken || "native"})`);
-  console.log(`rpc: ${rpcUrl}`);
+  const manifestPath = join(ROOT, "deployments", "evm", `${networkName}.json`);
+  const build = readBuildSettings();
+
+  if (verifyOnly) {
+    if (!existsSync(manifestPath)) throw new Error(`no manifest at ${manifestPath} for --verify-only`);
+    const manifest = JSON.parse(readFileSync(manifestPath, "utf8"));
+    if (manifest.network !== networkName || String(manifest.chainRef) !== String(chainId)) {
+      throw new Error(`manifest ${manifestPath} is for ${manifest.network}/${manifest.chainRef}, not ${networkName}/${chainId}`);
+    }
+    const artifacts = manifest.artifacts || {};
+    const addresses = {
+      factory: artifacts.factory?.address,
+      implementation: artifacts.implementation?.address,
+      cashier: artifacts.cashier?.address,
+      registry: artifacts.registry?.address,
+      registryReused: true,
+      includeReusedRegistry: true,
+    };
+    for (const [name, value] of Object.entries(addresses)) {
+      if (name !== "registryReused" && name !== "includeReusedRegistry" && !value) throw new Error(`manifest is missing ${name}`);
+    }
+    console.log(`verify only: ${manifestPath}`);
+    await verifySources({ addresses, build: { ...build, solc: manifest.release?.toolchain || build.solc } });
+    console.log("verification complete");
+    return;
+  }
+
+  console.log(`rpc: ${redactRpc(rpcUrl)}`);
   const actualChain = Number(BigInt(await rpc("eth_chainId")));
   if (actualChain !== chainId) throw new Error(`RPC chain id ${actualChain} is not ${chainId}`);
   if (!/^0x[0-9a-f]{40}$/i.test(deployer)) throw new Error(`not a deployer address: ${deployer}`);
@@ -259,11 +320,23 @@ async function main() {
   const predicted = predictBoth();
   for (const [name, item] of [["factory", predicted.factory], ["registry", predicted.registry]]) {
     if (!item) continue;
-    if ((await codeAt(item.address))) throw new Error(`${name} already has code at ${item.address}`);
-    console.log(`${name}: rawSalt ${item.rawSalt} guardedSalt ${item.guardedSalt} predicted ${item.address}`);
+    const live = await codeAt(item.address);
+    if (resume) {
+      if (name === "factory" && !live) throw new Error(`resume: no factory code at predicted ${item.address}`);
+      if (name === "registry" && !live) {
+        throw new Error(
+          `resume: no registry code at predicted ${item.address}; if the factory is already live and the old `
+          + "registry should be kept, run --resume without --deploy-registry"
+        );
+      }
+      console.log(`${name}: resuming at ${item.address}`);
+    } else {
+      if (live) throw new Error(`${name} already has code at ${item.address}`);
+      console.log(`${name}: rawSalt ${item.rawSalt} guardedSalt ${item.guardedSalt} predicted ${item.address}`);
+    }
   }
 
-  const existingManifest = join(ROOT, "deployments", "evm", `${networkName}.json`);
+  const existingManifest = manifestPath;
   let reusedRegistry = null;
   if (!deployRegistry) {
     if (existsSync(existingManifest)) {
@@ -274,64 +347,73 @@ async function main() {
     }
   }
 
-  const gasPrice = BigInt(await rpc("eth_gasPrice"));
-  const factoryGasEstimate = await estimateCreate2(predicted.factory.rawSalt, predicted.factoryCode);
-  const registryGasEstimate = predicted.registry
-    ? await estimateCreate2(predicted.registry.rawSalt, predicted.registryCode)
-    : 0n;
-  const buffer = 10000n + BigInt(gasBufferBps);
-  const factoryGas = (factoryGasEstimate * buffer + 9999n) / 10000n;
-  const registryGas = predicted.registry ? (registryGasEstimate * buffer + 9999n) / 10000n : 0n;
-  const cost = (factoryGas + registryGas) * gasPrice;
-  const required = cost * BigInt(reserveReleases);
-  const balance = BigInt(await rpc("eth_getBalance", [deployer, "latest"]));
-  const token = network.gasToken || "native";
-  console.log(`deployer: ${deployer} balance ${formatNative(balance, token)}`);
-  console.log(`gas estimate: factory ${factoryGasEstimate} (buffered ${factoryGas})`
-    + (predicted.registry ? `, registry ${registryGasEstimate} (buffered ${registryGas})` : "")
-    + `; gasPrice ${gasPrice}`);
-  console.log(`estimated cost: ${formatNative(cost, token)}; required (${reserveReleases} release(s)): ${formatNative(required, token)}`);
-  if (balance < required) {
-    throw new Error(`shortfall on ${networkName}: need ${formatNative(required, token)}, have ${formatNative(balance, token)}, missing ${formatNative(required - balance, token)}`);
-  }
-  console.log(`shortfall: none`);
-  if (requireVerify && (skipVerify || !network.verify || !process.env[network.verify.apiKeyEnv])) {
-    throw new Error(`verification required but not ready for ${networkName}`);
-  }
-
   const tag = opts.tag || process.env.TAG || "";
-  if (!broadcast) {
-    console.log("dry run: nothing was sent. Re-run with --broadcast --confirm to deploy.");
-    return;
-  }
-  if (!confirm) throw new Error("--broadcast requires --confirm");
-  if (!tag) throw new Error("no tag: pass --tag or set TAG for the manifest release.tag");
-  const account = opts.account || process.env.FOUNDRY_ACCOUNT || "";
-  const privateKeyEnv = opts["private-key-env"] || process.env.PRIVATE_KEY_ENV || "";
-  if (!account && !privateKeyEnv) throw new Error("--account (or --private-key-env for a local test chain) is required for --broadcast");
-  const forgeArgs = [
-    "script",
-    "script/DeployCreateX.s.sol",
-    "--rpc-url",
-    rpcUrl,
-    "--sender",
-    deployer,
-    "--broadcast",
-  ];
-  const env = { ...process.env, RELEASE_ID: releaseId, DEPLOY_REGISTRY: deployRegistry ? "true" : "false" };
-  if (account) {
-    forgeArgs.push("--account", account);
-  } else {
-    const key = process.env[privateKeyEnv];
-    if (!key) throw new Error(`environment variable ${privateKeyEnv} is empty`);
-    forgeArgs.push("--private-key", key);
-  }
-  console.log(`broadcast: forge script script/DeployCreateX.s.sol (${deployRegistry ? "factory + registry" : "factory"})`);
-  const send = spawnSync(foundryBin("forge"), forgeArgs, { cwd: ROOT, env, stdio: "inherit" });
-  if (send.status !== 0) throw new Error(`forge script failed with exit ${send.status}`);
+  let runPath = join(ROOT, "broadcast", "DeployCreateX.s.sol", String(chainId), "run-latest.json");
 
-  const runPath = join(ROOT, "broadcast", "DeployCreateX.s.sol", String(chainId), "run-latest.json");
-  if (!existsSync(runPath)) throw new Error(`no broadcast file at ${runPath}`);
+  if (!resume) {
+    const gasPrice = BigInt(await rpc("eth_gasPrice"));
+    const factoryGasEstimate = await estimateCreate2(predicted.factory.rawSalt, predicted.factoryCode);
+    const registryGasEstimate = predicted.registry
+      ? await estimateCreate2(predicted.registry.rawSalt, predicted.registryCode)
+      : 0n;
+    const buffer = 10000n + BigInt(gasBufferBps);
+    const factoryGas = (factoryGasEstimate * buffer + 9999n) / 10000n;
+    const registryGas = predicted.registry ? (registryGasEstimate * buffer + 9999n) / 10000n : 0n;
+    const cost = (factoryGas + registryGas) * gasPrice;
+    const required = cost * BigInt(reserveReleases);
+    const balance = BigInt(await rpc("eth_getBalance", [deployer, "latest"]));
+    const token = network.gasToken || "native";
+    console.log(`deployer: ${deployer} balance ${formatNative(balance, token)}`);
+    console.log(`gas estimate: factory ${factoryGasEstimate} (buffered ${factoryGas})`
+      + (predicted.registry ? `, registry ${registryGasEstimate} (buffered ${registryGas})` : "")
+      + `; gasPrice ${gasPrice}`);
+    console.log(`estimated cost: ${formatNative(cost, token)}; required (${reserveReleases} release(s)): ${formatNative(required, token)}`);
+    if (balance < required) {
+      throw new Error(`shortfall on ${networkName}: need ${formatNative(required, token)}, have ${formatNative(balance, token)}, missing ${formatNative(required - balance, token)}`);
+    }
+    console.log("shortfall: none");
+
+    const verifyConfig = network.verify;
+    const verifyKeyReady = !verifyConfig?.apiKeyEnv || Boolean(process.env[verifyConfig.apiKeyEnv]);
+    if (requireVerify && (skipVerify || !verifyConfig || !verifyKeyReady)) {
+      throw new Error(`verification required but not ready for ${networkName}`);
+    }
+
+    if (!broadcast) {
+      console.log("dry run: nothing was sent. Re-run with --broadcast --confirm to deploy.");
+      return;
+    }
+    if (!confirm) throw new Error("--broadcast requires --confirm");
+    if (!tag) throw new Error("no tag: pass --tag or set TAG for the manifest release.tag");
+    const account = opts.account || process.env.FOUNDRY_ACCOUNT || "";
+    const privateKeyEnv = opts["private-key-env"] || process.env.PRIVATE_KEY_ENV || "";
+    if (!account && !privateKeyEnv) throw new Error("--account (or --private-key-env for a local test chain) is required for --broadcast");
+    const forgeArgs = [
+      "script",
+      "script/DeployCreateX.s.sol",
+      "--rpc-url",
+      rpcUrl,
+      "--sender",
+      deployer,
+      "--broadcast",
+    ];
+    const env = { ...process.env, RELEASE_ID: releaseId, DEPLOY_REGISTRY: deployRegistry ? "true" : "false" };
+    if (account) {
+      forgeArgs.push("--account", account);
+    } else {
+      const key = process.env[privateKeyEnv];
+      if (!key) throw new Error(`environment variable ${privateKeyEnv} is empty`);
+      forgeArgs.push("--private-key", key);
+    }
+    console.log(`broadcast: forge script script/DeployCreateX.s.sol (${deployRegistry ? "factory + registry" : "factory"})`);
+    const send = spawnSync(foundryBin("forge"), forgeArgs, { cwd: ROOT, env, stdio: "inherit" });
+    if (send.status !== 0) throw new Error(`forge script failed with exit ${send.status}`);
+    if (!existsSync(runPath)) throw new Error(`no broadcast file at ${runPath}`);
+  } else {
+    if (!existsSync(runPath)) throw new Error(`resume needs the broadcast file at ${runPath}; nothing was sent`);
+    if (!tag) throw new Error("no tag: pass --tag or set TAG for the manifest release.tag");
+    console.log("resume: reading the existing broadcast; no transaction is sent");
+  }
   const run = JSON.parse(readFileSync(runPath, "utf8"));
   const topics = eventTopics();
   const found = new Map();
@@ -379,22 +461,21 @@ async function main() {
     : reusedRegistry.address.toLowerCase();
   if (!(await codeAt(registry))) throw new Error("registry has no code");
 
-  const manifestPath = existingManifest;
-  const oldTag = existsSync(manifestPath)
-    ? String(JSON.parse(readFileSync(manifestPath, "utf8")).release?.tag || JSON.parse(readFileSync(manifestPath, "utf8")).tag || "previous").replace(/[^A-Za-z0-9._-]/g, "_")
+  const oldManifest = existsSync(manifestPath) ? JSON.parse(readFileSync(manifestPath, "utf8")) : null;
+  const oldTag = oldManifest
+    ? String(oldManifest.release?.tag || oldManifest.tag || "previous").replace(/[^A-Za-z0-9._-]/g, "_")
     : null;
   if (oldTag) {
     mkdirSync(join(ROOT, "deployments", "archive"), { recursive: true });
     copyFileSync(manifestPath, join(ROOT, "deployments", "archive", `${chainId}-${oldTag}.json`));
   }
-  const compiler = parseTomlCompiler();
   const manifestArgs = [
     join(ROOT, "tools", "deploy-manifest.mjs"),
     "--run", runPath,
     "--network", networkName,
     "--tag", tag,
     "--commit", gitHead(),
-    "--compiler", compiler,
+    "--compiler", build.solc,
     "--implementation", implementation,
     "--codehash", implementationCodeHash,
     "--cashier", cashier,
@@ -425,8 +506,7 @@ async function main() {
   console.log(manifestRun.stdout.trim());
   await verifySources({
     addresses: { factory, implementation, cashier, registry, registryReused: !predicted.registry },
-    compiler,
-    manifestWritten: true,
+    build,
   });
   console.log("deployment complete");
 }

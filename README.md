@@ -344,30 +344,39 @@ set `FORGE_BIN`, `CAST_BIN` or `FOUNDRY_DIR` when Foundry is not on `PATH`). It 
    ```bash
    export RPC_URL=<rpc> DEPLOYER=<address> RELEASE_ID=<release-id> TAG=<tag>
    node tools/check-fingerprint.mjs --teeth
-   node tools/deploy-createx.mjs --network arbitrum-sepolia --deploy-registry
+   node tools/deploy-createx.mjs --network arbitrum-sepolia
    ```
 
-   `--deploy-registry` is only for a network without a manifest or when replacing the registry on purpose. A factory
-   release keeps the existing registry and its makers' records.
+   On a network that already has a manifest the factory release keeps the existing registry and its makers'
+   records: do not pass `--deploy-registry`. Pass it only for a network with no manifest, or as an explicit
+   registry replacement that is followed by a maker migration.
 
 2. Broadcast with the Foundry account, after the dry run is clean. `--account` is the normal path; for a local test
    chain only, `--private-key-env NAME` reads the key from an environment variable.
 
    ```bash
-   node tools/deploy-createx.mjs --network arbitrum-sepolia --deploy-registry \
+   node tools/deploy-createx.mjs --network arbitrum-sepolia \
      --account <foundry-account> --broadcast --confirm
    ```
 
    The script reads the CreateX `ContractCreation` events, compares the actual addresses with the predictions,
-   checks the factory code hash, `cashier()`, `implementation()` and `implementationCodeHash()`, archives the previous
+   checks the code hash, `cashier()`, `implementation()` and `implementationCodeHash()`, archives the previous
    manifest and writes `deployments/evm/<network>.json` through `tools/deploy-manifest.mjs`.
+
+   If the broadcast completed but the manifest or verification step failed, do not send again: `--resume` reads the
+   existing `broadcast/DeployCreateX.s.sol/<chainId>/run-latest.json` and continues from events and post-checks
+   without sending a transaction. A registry replacement that failed on its second transaction can be recorded
+   against the existing registry by running `--resume` without `--deploy-registry`.
 
 3. Verification runs after the manifest is written when the network has a `verify` block and its API key is set
    (Arbitrum Sepolia and Arbitrum One use `ARBISCAN_API_KEY`; Ethereum, BSC and Base have their Etherscan keys).
-   Add `--require-verify` to refuse a deployment without verifier readiness, or `--skip-verify` to skip deliberately.
-   Monad, Sei, Robinhood and Arc need their explorer verifier configuration before their first deployment; the script
-   reports that verification is skipped when no verifier is configured. Sources verified are the factory,
-   `NinseiEscrow` at `implementation()`, `NinseiFeeVault` at `cashier()`, and the registry when it was deployed.
+   Each `forge verify-contract` uses `--watch --retries 120 --delay 15` and a hard timeout; a pending first Arbiscan
+   answer is expected. Add `--require-verify` to refuse a deployment without verifier readiness, or `--skip-verify` to
+   skip deliberately. If verification fails after a broadcast, finish it with
+   `node tools/deploy-createx.mjs --network <network> --verify-only --require-verify`; it reads the manifest and
+   sends no transaction. Monad, Sei, Robinhood and Arc need their explorer verifier configuration before their first
+   deployment; the script reports that verification is skipped when no verifier is configured. Sources verified are
+   the factory, `NinseiEscrow` at `implementation()`, `NinseiFeeVault` at `cashier()`, and the registry.
 
 4. Open a pull request here with `deployments/`, and the SDK pin pull request with the script. Both are reviewed
    before they are merged.

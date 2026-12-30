@@ -9,6 +9,7 @@
 import { readFileSync, readdirSync, statSync } from "node:fs";
 import { join, dirname, relative } from "node:path";
 import { fileURLToPath } from "node:url";
+import { keccak256Hex } from "./keccak.mjs";
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
 const DEPLOYMENTS = join(ROOT, "deployments");
@@ -20,6 +21,7 @@ const commitPattern = /^[0-9a-f]{7,40}$/;
 const positiveInteger = /^[1-9][0-9]*$/;
 
 const REQUIRED_ARTIFACTS = ["factory", "cashier", "registry", "implementation"];
+const CREATEX_ADDRESS = "0xba5ed099633d3b313e4d5f7bdc1305d3c28ba5ed";
 const REPORT = [];
 
 function note(ok, name, detail = "") {
@@ -146,10 +148,15 @@ function validate(manifest, label, file) {
     if (!createx || typeof createx !== "object" || Array.isArray(createx)) {
       fail("createx is not an object");
     } else {
-      for (const field of ["address", "deployer"]) {
-        if (typeof createx[field] !== "string" || !addressPattern.test(createx[field])) {
-          fail(`createx.${field} is not a 20-byte EVM address: ${JSON.stringify(createx[field])}`);
-        }
+      const unknownTop = Object.keys(createx).filter((key) => !["address", "deployer", "contracts"].includes(key));
+      if (unknownTop.length) fail(`createx has unknown fields: ${unknownTop.join(", ")}`);
+      if (typeof createx.address !== "string" || !addressPattern.test(createx.address)) {
+        fail(`createx.address is not a 20-byte EVM address: ${JSON.stringify(createx.address)}`);
+      } else if (createx.address.toLowerCase() !== CREATEX_ADDRESS) {
+        fail(`createx.address ${createx.address} is not the canonical CreateX address ${CREATEX_ADDRESS}`);
+      }
+      if (typeof createx.deployer !== "string" || !addressPattern.test(createx.deployer)) {
+        fail(`createx.deployer is not a 20-byte EVM address: ${JSON.stringify(createx.deployer)}`);
       }
       const contracts = createx.contracts;
       if (!contracts || typeof contracts !== "object" || Array.isArray(contracts)) {
@@ -159,15 +166,40 @@ function validate(manifest, label, file) {
         const unknown = Object.keys(contracts).filter((name) => !allowed.includes(name));
         if (unknown.length) fail(`createx.contracts unknown names: ${unknown.join(", ")}`);
         if (!contracts.factory) fail("createx.contracts.factory is missing");
+        const hasRegistryTx = Array.isArray(manifest.transactions)
+          && manifest.transactions.some((entry) => entry && entry.contract === "NinseiMakerRegistry");
+        if (Boolean(contracts.registry) !== hasRegistryTx) {
+          fail(`createx.contracts.registry must be present exactly when transactions contains NinseiMakerRegistry`);
+        }
         for (const name of Object.keys(contracts)) {
           const entry = contracts[name];
           if (!entry || typeof entry !== "object" || Array.isArray(entry)) {
             fail(`createx.contracts.${name} is not an object`);
             continue;
           }
+          const unknownSalts = Object.keys(entry).filter((key) => !["rawSalt", "guardedSalt"].includes(key));
+          if (unknownSalts.length) fail(`createx.contracts.${name} has unknown fields: ${unknownSalts.join(", ")}`);
           for (const salt of ["rawSalt", "guardedSalt"]) {
             if (typeof entry[salt] !== "string" || !hashPattern.test(entry[salt])) {
               fail(`createx.contracts.${name}.${salt} is not a 32-byte hash: ${JSON.stringify(entry[salt])}`);
+            }
+          }
+          if (
+            typeof entry.rawSalt === "string" && hashPattern.test(entry.rawSalt)
+            && typeof createx.deployer === "string" && addressPattern.test(createx.deployer)
+          ) {
+            const raw = entry.rawSalt.slice(2).toLowerCase();
+            const deployerBody = createx.deployer.slice(2).toLowerCase();
+            if (!raw.startsWith(deployerBody)) {
+              fail(`createx.contracts.${name}.rawSalt does not start with createx.deployer`);
+            }
+            if (raw.slice(40, 42) !== "00") {
+              fail(`createx.contracts.${name}.rawSalt byte 20 must be 0x00 (no cross-chain redeploy flag)`);
+            }
+            const expected = keccak256Hex(`0x${"0".repeat(24)}${deployerBody}${raw}`);
+            if (typeof entry.guardedSalt === "string" && hashPattern.test(entry.guardedSalt)
+              && entry.guardedSalt.toLowerCase() !== expected) {
+              fail(`createx.contracts.${name}.guardedSalt does not match keccak256(abi.encode(deployer, rawSalt))`);
             }
           }
         }
@@ -229,6 +261,33 @@ if (process.argv.includes("--teeth")) {
         m.createx = { address: m.artifacts.factory.address, deployer: m.artifacts.factory.address,
           contracts: { factory: { rawSalt: "0xdeadbeef", guardedSalt: m.artifacts.factory.codeHash } } };
       }, "createx.contracts.factory.rawSalt"],
+      ["non-canonical createx address", (m) => {
+        m.createx = { address: m.artifacts.factory.address, deployer: "0xf39fd6e51aad88f6f4ce6ab8827279cfffb92266",
+          contracts: { factory: {
+            rawSalt: "0xf39fd6e51aad88f6f4ce6ab8827279cfffb9226600be40f3d629fbb9a3196e29",
+            guardedSalt: "0x33c71a93b79b72457d677bb0b795e6f3015b7ecb102562f87a22269b86ad6875" } } };
+      }, "not the canonical CreateX address"],
+      ["createx guarded salt mismatch", (m) => {
+        m.createx = { address: "0xba5Ed099633D3B313e4D5F7bdc1305d3c28ba5Ed", deployer: "0xf39fd6e51aad88f6f4ce6ab8827279cfffb92266",
+          contracts: { factory: {
+            rawSalt: "0xf39fd6e51aad88f6f4ce6ab8827279cfffb9226600be40f3d629fbb9a3196e29",
+            guardedSalt: "0x33c71a93b79b72457d677bb0b795e6f3015b7ecb102562f87a22269b86ad6874" } } };
+      }, "does not match keccak256"],
+      ["createx deployer prefix mismatch", (m) => {
+        m.createx = { address: "0xba5Ed099633D3B313e4D5F7bdc1305d3c28ba5Ed", deployer: "0x1111111111111111111111111111111111111111",
+          contracts: { factory: {
+            rawSalt: "0xf39fd6e51aad88f6f4ce6ab8827279cfffb9226600be40f3d629fbb9a3196e29",
+            guardedSalt: "0x33c71a93b79b72457d677bb0b795e6f3015b7ecb102562f87a22269b86ad6875" } } };
+      }, "does not start with createx.deployer"],
+      ["createx registry without registry transaction", (m) => {
+        m.transactions = (m.transactions || []).filter((entry) => entry.contract !== "NinseiMakerRegistry");
+        m.createx = { address: "0xba5Ed099633D3B313e4D5F7bdc1305d3c28ba5Ed", deployer: "0xf39fd6e51aad88f6f4ce6ab8827279cfffb92266",
+          contracts: {
+            factory: { rawSalt: "0xf39fd6e51aad88f6f4ce6ab8827279cfffb9226600be40f3d629fbb9a3196e29",
+              guardedSalt: "0x33c71a93b79b72457d677bb0b795e6f3015b7ecb102562f87a22269b86ad6875" },
+            registry: { rawSalt: "0xf39fd6e51aad88f6f4ce6ab8827279cfffb9226600fd63c4edf88a439786b0b1",
+              guardedSalt: "0xcfa01175557337bdd18485d0a175cee777ca3404edafeddd453f3e42cb43a134" } } };
+      }, "createx.contracts.registry must be present exactly"],
     ];
     for (const [name, mutate, expected] of cases) {
       const copy = structuredClone(sample);

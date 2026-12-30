@@ -10,6 +10,7 @@
 import { existsSync } from "node:fs";
 import { join } from "node:path";
 import { spawnSync } from "node:child_process";
+import { keccak256Hex, keccak256Utf8 } from "./keccak.mjs";
 
 export const CREATEX_ADDRESS = "0xba5Ed099633D3B313e4D5F7bdc1305d3c28ba5Ed";
 export const CREATEX_RUNTIME_CODEHASH = "0xbd8a7ea8cfca7b4e5f5041d7d4b17bc317c5ce42cfbc42066a00cf26b43eb53f";
@@ -38,15 +39,13 @@ export function runNodeBin(name, args, { input, cwd, env } = {}) {
 const hex = (bytes) => `0x${Buffer.from(bytes).toString("hex")}`;
 
 export function keccakHex(data) {
-  // cast accepts a 0x-prefixed byte string on stdin and hashes the bytes, not the ASCII spelling.
   const text = String(data).trim();
-  const out = runNodeBin("cast", ["keccak"], { input: text.startsWith("0x") ? text : `0x${text}` }).trim();
-  if (!/^0x[0-9a-f]{64}$/i.test(out)) throw new Error(`cast keccak returned ${out}`);
-  return out.toLowerCase();
+  if (!/^0x([0-9a-fA-F]{2})*$/.test(text)) throw new Error(`keccakHex needs a 0x byte string, got ${text.slice(0, 40)}`);
+  return keccak256Hex(text);
 }
 
 export function keccakUtf8(text) {
-  return keccakHex(hex(Buffer.from(String(text), "utf8")));
+  return keccak256Utf8(text);
 }
 
 export function padAddress(address) {
