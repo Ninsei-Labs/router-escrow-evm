@@ -28,22 +28,26 @@
   "monad": {
     "chainId": 143,
     "releasePrefix": "contracts-mainnet",
-    "gasToken": "MON"
+    "gasToken": "MON",
+    "verify": { "verifier": "etherscan", "apiKeyEnv": "ETHERSCAN_API_KEY" }
   },
   "sei": {
     "chainId": 1329,
     "releasePrefix": "contracts-mainnet",
-    "gasToken": "SEI"
+    "gasToken": "SEI",
+    "verify": { "verifier": "etherscan", "apiKeyEnv": "ETHERSCAN_API_KEY" }
   },
   "robinhood": {
     "chainId": 4663,
     "releasePrefix": "contracts-mainnet",
-    "gasToken": "ETH"
+    "gasToken": "ETH",
+    "verify": { "verifier": "blockscout", "verifierUrl": "https://robinhoodchain.blockscout.com/api/" }
   },
   "arc": {
     "chainId": 5042,
     "releasePrefix": "contracts-mainnet",
-    "gasToken": "USDC"
+    "gasToken": "USDC",
+    "verify": { "verifier": "blockscout", "verifierUrl": "https://explorer.arc.io/api/" }
   },
   "base": {
     "chainId": 8453,

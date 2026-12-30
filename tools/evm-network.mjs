@@ -63,6 +63,22 @@ function check() {
     }
     const sample = `${cfg.releasePrefix}-${name}-2026.11.04`;
     if (resolveRelease(sample) !== name) problems.push(`${name}: release ${sample} does not resolve to it`);
+    if (cfg.verify !== undefined) {
+      if (!cfg.verify || typeof cfg.verify !== "object" || Array.isArray(cfg.verify)) {
+        problems.push(`${name}: verify must be an object`);
+      } else {
+        if (typeof cfg.verify.verifier !== "string" || !cfg.verify.verifier) problems.push(`${name}: verify.verifier is missing`);
+        if (cfg.verify.verifier === "blockscout" && !cfg.verify.verifierUrl) {
+          problems.push(`${name}: Blockscout needs verify.verifierUrl`);
+        }
+        if (cfg.verify.verifierUrl !== undefined && (typeof cfg.verify.verifierUrl !== "string" || !/^https:\/\//.test(cfg.verify.verifierUrl))) {
+          problems.push(`${name}: verify.verifierUrl must be https`);
+        }
+        if (cfg.verify.apiKeyEnv !== undefined && (typeof cfg.verify.apiKeyEnv !== "string" || !/^[A-Z][A-Z0-9_]*$/.test(cfg.verify.apiKeyEnv))) {
+          problems.push(`${name}: verify.apiKeyEnv must be an environment variable name`);
+        }
+      }
+    }
   }
   for (const prefix of PREFIXES) {
     if (!Object.values(NETWORKS).some((cfg) => cfg.releasePrefix === prefix && cfg.legacy === true)) {

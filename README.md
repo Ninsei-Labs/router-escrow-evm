@@ -374,9 +374,10 @@ set `FORGE_BIN`, `CAST_BIN` or `FOUNDRY_DIR` when Foundry is not on `PATH`). It 
    answer is expected. Add `--require-verify` to refuse a deployment without verifier readiness, or `--skip-verify` to
    skip deliberately. If verification fails after a broadcast, finish it with
    `node tools/deploy-createx.mjs --network <network> --verify-only --require-verify`; it reads the manifest and
-   sends no transaction. Monad, Sei, Robinhood and Arc need their explorer verifier configuration before their first
-   deployment; the script reports that verification is skipped when no verifier is configured. Sources verified are
-   the factory, `NinseiEscrow` at `implementation()`, `NinseiFeeVault` at `cashier()`, and the registry.
+   sends no transaction. Ethereum, BNB Smart Chain, Base, Arbitrum and Arbitrum Sepolia use their Etherscan-family
+   keys; Monad and Sei use the Etherscan V2 key (`ETHERSCAN_API_KEY`); Robinhood and Arc use Blockscout with no API
+   key (`robinhoodchain.blockscout.com/api/` and `explorer.arc.io/api/`). Sources verified are the factory,
+   `NinseiEscrow` at `implementation()`, `NinseiFeeVault` at `cashier()`, and the registry.
 
 4. Open a pull request here with `deployments/`, and the SDK pin pull request with the script. Both are reviewed
    before they are merged.
