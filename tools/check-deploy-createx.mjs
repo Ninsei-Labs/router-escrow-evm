@@ -258,7 +258,7 @@ async function main() {
       { cwd: ROOT, env: { ...baseEnv, ...multiEnv }, encoding: "utf8", timeout: 120000 },
     );
     const allOutput = `${allLimited.stdout}${allLimited.stderr}`;
-    assert(allLimited.status !== 0 && allOutput.includes("arbitrum") && !allOutput.includes("arbitrum-sepolia"), "all expands to mainnet networks and excludes the testnet");
+    assert(allLimited.status !== 0 && allOutput.includes("ethereum") && allOutput.includes("monad") && !allOutput.includes("arbitrum-sepolia"), "all expands to mainnet networks and excludes the testnet");
 
     await rpcAt(secondRpc, "anvil_setBalance", [DEPLOYER, "0x0"]);
     const short = spawnSync(
