@@ -11,7 +11,7 @@ import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync
 import net from "node:net";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { foundryBin } from "./createx.mjs";
+import { CREATEX_RUNTIME_CODEHASH, foundryBin, keccakHex } from "./createx.mjs";
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const DEPLOYER = "0xf39Fd6e51aad88F6F4ce6aB8827279cffFb92266";
@@ -23,6 +23,10 @@ const createxCode = readFileSync(join(ROOT, "tools", "fixtures", "createx-runtim
 const originalManifest = existsSync(manifestPath) ? readFileSync(manifestPath) : null;
 const archiveBefore = existsSync(archiveDir) ? new Set(readdirSync(archiveDir)) : new Set();
 const broadcastExisted = existsSync(broadcastDir);
+const baseEnv = { ...process.env, ANVIL_PK };
+delete baseEnv.ARBISCAN_API_KEY;
+delete baseEnv.ETHERSCAN_API_KEY;
+delete baseEnv.VERIFIER_API_KEY;
 
 let child;
 let rpcUrl;
@@ -70,7 +74,7 @@ async function waitForRpc() {
 function runDeploy(args, env = {}) {
   const result = spawnSync(process.execPath, [join(ROOT, "tools", "deploy-createx.mjs"), ...args], {
     cwd: ROOT,
-    env: { ...process.env, ANVIL_PK, ...env },
+    env: { ...baseEnv, ...env },
     encoding: "utf8",
     timeout: 240000,
   });
@@ -86,6 +90,7 @@ function assert(condition, message) {
 }
 
 async function main() {
+  assert(keccakHex(createxCode) === CREATEX_RUNTIME_CODEHASH, "CreateX fixture hash differs from the pinned runtime code hash");
   const port = await freePort();
   rpcUrl = `http://127.0.0.1:${port}`;
   child = spawn(foundryBin("anvil"), ["--chain-id", "421614", "--port", String(port), "--silent"], {
@@ -107,7 +112,7 @@ async function main() {
   ];
 
   console.log("deploy: factory + registry");
-  runDeploy([...base, "--deploy-registry", "--broadcast", "--confirm"]);
+  runDeploy([...base, "--deploy-registry", "--replace-registry", "--broadcast", "--confirm"]);
   const first = JSON.parse(readFileSync(manifestPath, "utf8"));
   assert(first.release.tag === "contracts-testnet-anvil-ci-1", "first manifest tag");
   assert(first.createx && first.createx.contracts.factory && first.createx.contracts.registry, "createx salts");
@@ -117,7 +122,7 @@ async function main() {
   const blockAfterFirst = BigInt(await rpc("eth_blockNumber"));
 
   console.log("resume: no second transaction");
-  runDeploy([...base, "--deploy-registry", "--resume"]);
+  runDeploy([...base, "--deploy-registry", "--replace-registry", "--resume"]);
   const blockAfterResume = BigInt(await rpc("eth_blockNumber"));
   assert(blockAfterResume === blockAfterFirst, "resume must not send a transaction");
   const resumed = JSON.parse(readFileSync(manifestPath, "utf8"));
@@ -147,7 +152,7 @@ async function main() {
   const blocked = spawnSync(
     process.execPath,
     [join(ROOT, "tools", "deploy-createx.mjs"), "--network", "arbitrum-sepolia", "--verify-only", "--require-verify"],
-    { cwd: ROOT, env: { ...process.env }, encoding: "utf8" },
+    { cwd: ROOT, env: baseEnv, encoding: "utf8" },
   );
   assert(blocked.status !== 0 && `${blocked.stdout}${blocked.stderr}`.includes("verification required"), "--require-verify refuses");
 
