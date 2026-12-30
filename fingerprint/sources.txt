@@ -1,5 +1,5 @@
 mvp/contracts/NinseiEscrow.sol 3c6a31737898b3341b64c9f746b3f6ec0d3a0e69
-mvp/contracts/NinseiEscrowFactory.sol 9787696561d1deeffb723d7d59b110c1ae01f9d2
+mvp/contracts/NinseiEscrowFactory.sol f44c1d05c131ab4aa7952cc1e46634c7e110574b
 mvp/contracts/NinseiFeeVault.sol 9a48c22dedafbee012fa08a2c0d162d1b4354745
 mvp/contracts/NinseiMakerRegistry.sol 83b85d0e00979b70a0bdfdebbaa698651ec2ccda
 mvp/contracts/OrderQuote.sol ebf26cc8fe5c7a561a087ced48fb14c70f629984
@@ -10,7 +10,7 @@ mvp/contracts/test/DeploymentFork.t.sol 7c04cc099ab33add5f071932e9308d2f03c2751e
 mvp/contracts/test/EscrowInvariant.t.sol e5927b646a15e584eee414860b165e3705bb1dc0
 mvp/contracts/test/FeDifferential.t.sol 437042806c1d2bd84dddc872900caf852ae9f5b0
 mvp/contracts/test/MultiOrderInvariant.t.sol 4fab7462a267416c4e18105803d935c02b919110
-mvp/contracts/test/NinseiEscrow.t.sol cc87f2533464f74544b246c67d1706430bb25c07
+mvp/contracts/test/NinseiEscrow.t.sol f03427cdcbac6b26cecd8c1803c7fa2afa58828e
 mvp/contracts/test/NinseiMakerRegistry.t.sol 5024e17083faae857637852c56ef44dd0fa7afa4
 mvp/contracts/test/VaultInvariant.t.sol 975851c32a927ef841078de535aa89593d6ec0e1
 mvp/contracts/test/fuzz/BirthFuzzHarness.sol 2dfceb6db92e2b751e0d17412ef9fa268e535b8c

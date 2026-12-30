@@ -93,7 +93,9 @@ an inaccuracy after the half is revealed is irreversible. A token is exchanged f
 For a buy, `createOrderAndFundWithToken` does that exchange and funding in ONE transaction: the caller is the
 quoted `locker`, the factory takes the token up to `maxTokenIn`, swaps exactly `amount + fee` of WETH through
 Uniswap v3 SwapRouter02 (`exactOutputSingle`), unwraps WETH to native ETH and creates the clone with that exact
-deposit, returning any unused token and resetting the router allowance. The token never enters the escrow;
+deposit, returning any unused token and resetting the router allowance. SwapRouter02's `exactOutputSingle` has no
+deadline parameter; the signed quote's `validUntil`, checked by the clone in the same transaction, is the effective
+deadline, and `maxTokenIn` bounds the input. The token never enters the escrow;
 fee-on-transfer or rebasing tokens are refused because the balance taken must equal `maxTokenIn`.
 `createOrderAndFundWithTokenPermit` carries an EIP-2612 permit signed by the caller for the factory to spend
 `maxTokenIn`; a token that supports `permit` then needs no separate approval transaction. Tokens without

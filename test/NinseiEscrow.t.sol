@@ -278,14 +278,37 @@ contract FundingToken {
     mapping(address => uint256) public balanceOf;
     mapping(address => mapping(address => uint256)) public allowance;
     mapping(address => uint256) public nonces;
+    bool public refuseApprove;
+    bool public transferFromFee;
+    bool public stickyDustTransfer;
+
+    function setRefuseApprove(bool value) external {
+        refuseApprove = value;
+    }
+
+    function setTransferFromFee(bool value) external {
+        transferFromFee = value;
+    }
+
+    function setStickyDustTransfer(bool value) external {
+        stickyDustTransfer = value;
+    }
 
     function mint(address to, uint256 amount) external {
         balanceOf[to] += amount;
     }
 
     function approve(address spender, uint256 amount) external returns (bool) {
+        if (refuseApprove) return false;
         allowance[msg.sender][spender] = amount;
         return true;
+    }
+
+    /// @dev Test-only siphon used to make the factory's post-swap balance fall below its starting point.
+    function drainFrom(address from, uint256 amount) external {
+        require(balanceOf[from] >= amount, "drain");
+        balanceOf[from] -= amount;
+        balanceOf[address(this)] += amount;
     }
 
     function permitDigest(address owner, address spender, uint256 value, uint256 deadline)
@@ -310,8 +333,9 @@ contract FundingToken {
 
     function transfer(address to, uint256 amount) external returns (bool) {
         if (balanceOf[msg.sender] < amount) return false;
-        balanceOf[msg.sender] -= amount;
-        balanceOf[to] += amount;
+        uint256 moved = stickyDustTransfer && amount > 0 ? amount - 1 : amount;
+        balanceOf[msg.sender] -= moved;
+        balanceOf[to] += moved;
         return true;
     }
 
@@ -320,7 +344,9 @@ contract FundingToken {
         if (allowed < amount || balanceOf[from] < amount) return false;
         if (allowed != type(uint256).max) allowance[from][msg.sender] = allowed - amount;
         balanceOf[from] -= amount;
-        balanceOf[to] += amount;
+        uint256 fee = transferFromFee ? 1 : 0;
+        balanceOf[to] += amount - fee;
+        balanceOf[address(this)] += fee;
         return true;
     }
 }
@@ -330,6 +356,7 @@ contract FundingToken {
 contract FundingWeth {
     mapping(address => uint256) public balanceOf;
     bool public refuseWithdraw;
+    int256 public withdrawDelta;
 
     receive() external payable {}
 
@@ -341,12 +368,36 @@ contract FundingWeth {
         refuseWithdraw = value;
     }
 
+    function setWithdrawDelta(int256 value) external {
+        withdrawDelta = value;
+    }
+
     function withdraw(uint256 amount) external {
         require(!refuseWithdraw, "withdraw refused");
         require(balanceOf[msg.sender] >= amount, "weth balance");
         balanceOf[msg.sender] -= amount;
-        (bool ok,) = payable(msg.sender).call{value: amount}("");
+        int256 sent = int256(amount) + withdrawDelta;
+        require(sent >= 0 && uint256(sent) <= address(this).balance, "eth balance");
+        (bool ok,) = payable(msg.sender).call{value: uint256(sent)}("");
         require(ok, "eth send");
+    }
+}
+
+/// @dev WETH9's own `withdraw` uses `transfer`, which gives the recipient only the 2300-gas stipend. The
+/// factory's `receive()` must stay within that stipend; this fixture fails if it grows beyond it.
+contract FundingWethStipend {
+    mapping(address => uint256) public balanceOf;
+
+    receive() external payable {}
+
+    function mint(address to, uint256 amount) external {
+        balanceOf[to] += amount;
+    }
+
+    function withdraw(uint256 amount) external {
+        require(balanceOf[msg.sender] >= amount, "weth balance");
+        balanceOf[msg.sender] -= amount;
+        payable(msg.sender).transfer(amount);
     }
 }
 
@@ -365,6 +416,8 @@ contract FundingRouter {
     }
 
     uint256 public usedIn;
+    uint256 public reportedUsedIn;
+    uint256 public siphonAmount;
     bool public refuse;
     address public lastTokenIn;
     address public lastTokenOut;
@@ -382,6 +435,14 @@ contract FundingRouter {
         usedIn = value;
     }
 
+    function setReportedUsedIn(uint256 value) external {
+        reportedUsedIn = value;
+    }
+
+    function setSiphonAmount(uint256 value) external {
+        siphonAmount = value;
+    }
+
     function setRefuse(bool value) external {
         refuse = value;
     }
@@ -395,6 +456,7 @@ contract FundingRouter {
         require(!refuse, "router refused");
         require(params.amountInMaximum >= usedIn, "cap");
         require(FundingToken(params.tokenIn).transferFrom(msg.sender, address(this), usedIn), "pull");
+        if (siphonAmount > 0) FundingToken(params.tokenIn).drainFrom(msg.sender, siphonAmount);
         lastTokenIn = params.tokenIn;
         lastTokenOut = params.tokenOut;
         lastFee = params.fee;
@@ -412,7 +474,7 @@ contract FundingRouter {
             reenterSelector = selector;
         }
         FundingWeth(payable(params.tokenOut)).mint(params.recipient, params.amountOut);
-        return usedIn;
+        return reportedUsedIn > 0 ? reportedUsedIn : usedIn;
     }
 }
 
@@ -2737,6 +2799,14 @@ contract NinseiEscrowTest {
         bad.maxTokenIn = 2_000_000_000;
         expectTokenFundingRevert(q, r, s, v, bad, NinseiEscrowFactory.TokenTransferFailed.selector);
 
+        bad = tokenFundingFor(token, weth, router, maxIn);
+        bad.token = address(factory);
+        expectTokenFundingRevert(q, r, s, v, bad, NinseiEscrowFactory.TokenNotSupported.selector);
+
+        bad = tokenFundingFor(token, weth, router, maxIn);
+        bad.weth = address(router);
+        expectTokenFundingRevert(q, r, s, v, bad, NinseiEscrowFactory.TokenNotSupported.selector);
+
         require(token.balanceOf(LOCKER) == 1_000_000_000, "no bad parameter moves token");
         require(address(factory).balance == 0, "no bad parameter leaves native coin");
         require(factory.escrowBySaltFor(LOCKER, q.salt) == address(0), "no bad parameter creates an escrow");
@@ -2869,6 +2939,148 @@ contract NinseiEscrowTest {
         require(token.allowance(permitUser, address(factory)) == 0, "a bad permit grants no allowance");
         require(address(factory).balance == 0, "a bad permit leaves no native coin");
         require(factory.escrowBySaltFor(permitUser, q.salt) == address(0), "a bad permit creates no escrow");
+    }
+
+    function testTokenFundingRefusesFeeOnTransferToken() public {
+        uint256 maxIn = 300_000_000;
+        (FundingToken token, FundingWeth weth, FundingRouter router) = newTokenFunding(maxIn);
+        router.setUsedIn(250_000_000);
+        OrderQuote.Quote memory q = buyQuote(AMOUNT, 0, FEE_TO);
+        (bytes32 r, bytes32 s, uint8 v) = signFor(q, address(factory));
+        NinseiEscrowFactory.TokenFunding memory funding = tokenFundingFor(token, weth, router, maxIn);
+        token.setTransferFromFee(true);
+        vm.prank(LOCKER);
+        vm.expectRevert(NinseiEscrowFactory.TokenBalanceMismatch.selector);
+        factory.createOrderAndFundWithToken(q, r, s, v, funding);
+        require(token.balanceOf(LOCKER) == 1_000_000_000, "a fee-on-transfer token returns the whole token");
+        require(token.balanceOf(address(factory)) == 0, "the factory keeps no token after the refusal");
+        require(factory.escrowBySaltFor(LOCKER, q.salt) == address(0), "no escrow is born for a short token pull");
+    }
+
+    function testTokenFundingRefusesApprovalFailure() public {
+        uint256 maxIn = 300_000_000;
+        (FundingToken token, FundingWeth weth, FundingRouter router) = newTokenFunding(maxIn);
+        router.setUsedIn(250_000_000);
+        OrderQuote.Quote memory q = buyQuote(AMOUNT, 0, FEE_TO);
+        (bytes32 r, bytes32 s, uint8 v) = signFor(q, address(factory));
+        NinseiEscrowFactory.TokenFunding memory funding = tokenFundingFor(token, weth, router, maxIn);
+        token.setRefuseApprove(true);
+        vm.prank(LOCKER);
+        vm.expectRevert(NinseiEscrowFactory.TokenApprovalFailed.selector);
+        factory.createOrderAndFundWithToken(q, r, s, v, funding);
+        require(token.balanceOf(LOCKER) == 1_000_000_000, "a refused approve leaves the token untouched");
+        require(token.balanceOf(address(factory)) == 0, "a refused approve leaves no token on the factory");
+        require(factory.escrowBySaltFor(LOCKER, q.salt) == address(0), "a refused approve creates no escrow");
+    }
+
+    function testTokenFundingRejectsInconsistentRouterAndBalances() public {
+        uint256 maxIn = 300_000_000;
+        (FundingToken token, FundingWeth weth, FundingRouter router) = newTokenFunding(maxIn);
+        OrderQuote.Quote memory q = buyQuote(AMOUNT, 0, FEE_TO);
+        (bytes32 r, bytes32 s, uint8 v) = signFor(q, address(factory));
+        NinseiEscrowFactory.TokenFunding memory funding = tokenFundingFor(token, weth, router, maxIn);
+
+        router.setUsedIn(250_000_000);
+        router.setReportedUsedIn(maxIn + 1);
+        vm.prank(LOCKER);
+        vm.expectRevert(NinseiEscrowFactory.TokenAccounting.selector);
+        factory.createOrderAndFundWithToken(q, r, s, v, funding);
+        require(token.balanceOf(LOCKER) == 1_000_000_000, "a lying router return rolls the token back");
+
+        router.setReportedUsedIn(0);
+        router.setUsedIn(maxIn);
+        token.mint(address(factory), 5);
+        router.setSiphonAmount(5);
+        vm.prank(LOCKER);
+        vm.expectRevert(NinseiEscrowFactory.TokenAccounting.selector);
+        factory.createOrderAndFundWithToken(q, r, s, v, funding);
+        require(token.balanceOf(address(factory)) == 5, "the factory balance stays unchanged after the revert");
+
+        router.setSiphonAmount(0);
+        router.setUsedIn(250_000_000);
+        token.setStickyDustTransfer(true);
+        vm.prank(LOCKER);
+        vm.expectRevert(NinseiEscrowFactory.TokenAccounting.selector);
+        factory.createOrderAndFundWithToken(q, r, s, v, funding);
+        require(token.balanceOf(address(factory)) == 5, "a sticky refund leaves the factory unchanged after revert");
+        require(token.balanceOf(LOCKER) == 1_000_000_000, "a sticky refund returns the user token");
+        require(factory.escrowBySaltFor(LOCKER, q.salt) == address(0), "no inconsistent balance creates an escrow");
+    }
+
+    function testTokenFundingRejectsWrongWithdrawAmount() public {
+        uint256 maxIn = 300_000_000;
+        (FundingToken token, FundingWeth weth, FundingRouter router) = newTokenFunding(maxIn);
+        router.setUsedIn(250_000_000);
+        OrderQuote.Quote memory q = buyQuote(AMOUNT, 0, FEE_TO);
+        (bytes32 r, bytes32 s, uint8 v) = signFor(q, address(factory));
+        NinseiEscrowFactory.TokenFunding memory funding = tokenFundingFor(token, weth, router, maxIn);
+        weth.setWithdrawDelta(1);
+        vm.prank(LOCKER);
+        vm.expectRevert(NinseiEscrowFactory.UnexpectedEth.selector);
+        factory.createOrderAndFundWithToken(q, r, s, v, funding);
+        require(token.balanceOf(LOCKER) == 1_000_000_000, "a wrong unwrap amount rolls the token back");
+        require(address(factory).balance == 0, "a wrong unwrap amount leaves no native coin");
+        require(factory.escrowBySaltFor(LOCKER, q.salt) == address(0), "a wrong unwrap amount creates no escrow");
+    }
+
+    function testTokenFundingRejectsZeroAmountQuote() public {
+        uint256 maxIn = 300_000_000;
+        (FundingToken token, FundingWeth weth, FundingRouter router) = newTokenFunding(maxIn);
+        router.setUsedIn(0);
+        OrderQuote.Quote memory q = buyQuote(0, 0, FEE_TO);
+        (bytes32 r, bytes32 s, uint8 v) = signFor(q, address(factory));
+        NinseiEscrowFactory.TokenFunding memory funding = tokenFundingFor(token, weth, router, maxIn);
+        vm.prank(LOCKER);
+        vm.expectRevert(NinseiEscrowFactory.NothingToFund.selector);
+        factory.createOrderAndFundWithToken(q, r, s, v, funding);
+        require(token.balanceOf(LOCKER) == 1_000_000_000, "a zero quote moves no token");
+    }
+
+    function testTokenFundingRejectsUsedSalt() public {
+        uint256 maxIn = 300_000_000;
+        (FundingToken token, FundingWeth weth, FundingRouter router) = newTokenFunding(maxIn);
+        router.setUsedIn(250_000_000);
+        OrderQuote.Quote memory q = buyQuote(AMOUNT, 0, FEE_TO);
+        (bytes32 r, bytes32 s, uint8 v) = signFor(q, address(factory));
+        NinseiEscrowFactory.TokenFunding memory funding = tokenFundingFor(token, weth, router, maxIn);
+        NinseiEscrow existing = createSigned(q, r, s, v, AMOUNT);
+        vm.prank(LOCKER);
+        try factory.createOrderAndFundWithToken(q, r, s, v, funding) {
+            revert("a used salt must not create the order twice");
+        } catch (bytes memory reason) {
+            require(bytes4(reason) == NinseiEscrowFactory.SaltAlreadyUsed.selector, "wrong refusal for a used salt");
+        }
+        require(token.balanceOf(LOCKER) == 1_000_000_000, "a used salt rolls the token back");
+        require(token.balanceOf(address(factory)) == 0, "a used salt leaves no token on the factory");
+        require(address(existing).balance == AMOUNT, "the existing escrow keeps its deposit");
+    }
+
+    function testTokenFundingWorksWithWethTransferStipend() public {
+        uint256 maxIn = 300_000_000;
+        uint256 usedIn = 250_000_000;
+        FundingToken token = new FundingToken();
+        FundingWethStipend weth = new FundingWethStipend();
+        FundingRouter router = new FundingRouter();
+        vm.deal(address(weth), 100 ether);
+        token.mint(LOCKER, 1_000_000_000);
+        vm.prank(LOCKER);
+        token.approve(address(factory), maxIn);
+        router.setUsedIn(usedIn);
+        OrderQuote.Quote memory q = buyQuote(AMOUNT, FEE_BPS, FEE_TO);
+        (bytes32 r, bytes32 s, uint8 v) = signFor(q, address(factory));
+        NinseiEscrowFactory.TokenFunding memory funding = NinseiEscrowFactory.TokenFunding({
+            token: address(token),
+            weth: address(weth),
+            router: address(router),
+            fee: 3000,
+            maxTokenIn: maxIn,
+            sqrtPriceLimitX96: 0
+        });
+        vm.prank(LOCKER);
+        address created = factory.createOrderAndFundWithToken(q, r, s, v, funding);
+        require(created.code.length > 0, "the 2300-gas stipend receive must still fund the escrow");
+        require(address(created).balance == AMOUNT + AMOUNT * FEE_BPS / 10000, "the stipend path funds the exact sum");
+        require(token.balanceOf(LOCKER) == 1_000_000_000 - usedIn, "the stipend path charges only the used token");
     }
 
     function testFactoryRejectsDirectNativeCoinWithoutUnwrap() public {

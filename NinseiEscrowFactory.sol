@@ -219,7 +219,9 @@ contract NinseiEscrowFactory {
     /// native to itself through the declared Uniswap v3 router, unwraps it to native coin and passes that exact
     /// deposit to the clone. Any token the swap did not use returns to the caller in the same transaction.
     /// @dev The swap uses exact output: the escrow requires exactly `amount + fee`, and there is no surplus native
-    /// coin to refund. Token approval to the router is reset to zero after the swap.
+    /// coin to refund. Token approval to the router is reset to zero after the swap. SwapRouter02's
+    /// `exactOutputSingle` carries no deadline; the signed quote's `validUntil`, checked by the clone in this same
+    /// transaction, is the effective deadline, and `maxTokenIn` bounds the input.
     function createOrderAndFundWithToken(
         OrderQuote.Quote calldata quote,
         bytes32 sigR,
@@ -227,7 +229,7 @@ contract NinseiEscrowFactory {
         uint8 sigV,
         TokenFunding calldata funding
     ) external payable tokenFundingLocked returns (address escrow) {
-        TokenPermit memory permit;
+        TokenPermit memory permit = TokenPermit({deadline: 0, v: 0, r: 0, s: 0});
         return _createOrderAndFundWithToken(quote, sigR, sigS, sigV, funding, false, permit);
     }
 
@@ -262,7 +264,7 @@ contract NinseiEscrowFactory {
         if (quote.amount == 0) revert NothingToFund();
         if (
             funding.token == address(0) || funding.weth == address(0) || funding.token == funding.weth
-                || funding.token == funding.router
+                || funding.token == funding.router || funding.token == address(this) || funding.weth == funding.router
         ) revert TokenNotSupported();
         if (funding.token.code.length == 0) revert TokenNotSupported();
         if (funding.router == address(0) || funding.router.code.length == 0) revert RouterHasNoCode();
@@ -320,7 +322,6 @@ contract NinseiEscrowFactory {
         if (_tokenBalance(funding.token) != tokenBefore) revert TokenAccounting();
 
         escrow = _create(quote, sigR, sigS, sigV, required);
-        if (address(this).balance != ethBefore) revert UnexpectedEth();
         _emitOrderCreated(escrow, quote);
     }
 
