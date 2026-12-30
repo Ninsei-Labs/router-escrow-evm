@@ -18,8 +18,12 @@ manifest.
 The file is the source of truth for the node and the clients. Do not copy addresses from a transaction log into a
 config: read this file.
 
-`tools/sync-sdk-pins.sh` copies this manifest to `Ninsei-Labs/sdk` and opens a draft pin pull request there. The SDK
-runs its own generator, so the generated pin module is never edited in this repository.
+`tools/sync-sdk-pins.mjs` (run through the `tools/sync-sdk-pins.sh` wrapper on Linux/macOS, or directly with Node
+on Windows) copies the reviewed manifest[s] to `Ninsei-Labs/sdk` and opens or updates a draft pin pull request there.
+With one release tag it selects every `deployments/evm/*.json` whose `release.tag` equals the tag and puts them in
+one SDK branch and one PR; `NETWORK`/`NETWORKS` narrows the selection. A re-run with the same tag updates the open
+PR with the latest manifest instead of stopping at "already open". The SDK runs its own generator, so the generated
+pin module is never edited in this repository.
 
 ```json
 {
