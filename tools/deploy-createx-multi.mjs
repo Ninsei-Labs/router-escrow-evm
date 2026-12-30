@@ -58,12 +58,21 @@ if (networks.includes("all")) {
 for (const name of networks) {
   if (!NETWORKS[name]) fail(`unknown network: ${name} (see tools/evm-networks.json)`);
 }
-if (networks.length < 2) fail("multi-network coordinator needs at least two networks");
+if (networks.length < 2) fail("at least two distinct networks are required (duplicate --network values collapse to one)");
 if (argv.includes("--resume") || argv.includes("--verify-only")) {
   fail("--resume and --verify-only are single-network options; pass exactly one --network");
 }
 if (argv.includes("--rpc-url") || process.env.RPC_URL) {
-  fail("multi-network preflight needs one RPC per network: set RPC_URL_<CHAINID> or RPC_URL_<NETWORK_SLUG_UPPER> instead of --rpc-url/RPC_URL");
+  fail("multi-network preflight needs one RPC per network: set RPC_URL_<CHAINID> or RPC_URL_<NETWORK_SLUG_UPPER> (hyphens become underscores, e.g. RPC_URL_ARBITRUM_SEPOLIA) instead of --rpc-url/RPC_URL");
+}
+const missingRpc = [];
+for (const name of networks) {
+  const chain = NETWORKS[name].chainId;
+  const vars = [`RPC_URL_${chain}`, `RPC_URL_${name.toUpperCase().replace(/[^A-Z0-9]/g, "_")}`];
+  if (!vars.some((variable) => process.env[variable])) missingRpc.push(`${name} (${vars.join(" or ")})`);
+}
+if (missingRpc.length) {
+  fail(`missing per-network RPC env; set one of the named variables for each: ${missingRpc.join(", ")}`);
 }
 const broadcast = argv.includes("--broadcast") || process.env.BROADCAST === "true";
 const confirm = argv.includes("--confirm") || process.env.CONFIRM === "true";
