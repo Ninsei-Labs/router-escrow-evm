@@ -141,6 +141,40 @@ function validate(manifest, label, file) {
     }
   }
 
+  if (manifest.createx !== undefined) {
+    const createx = manifest.createx;
+    if (!createx || typeof createx !== "object" || Array.isArray(createx)) {
+      fail("createx is not an object");
+    } else {
+      for (const field of ["address", "deployer"]) {
+        if (typeof createx[field] !== "string" || !addressPattern.test(createx[field])) {
+          fail(`createx.${field} is not a 20-byte EVM address: ${JSON.stringify(createx[field])}`);
+        }
+      }
+      const contracts = createx.contracts;
+      if (!contracts || typeof contracts !== "object" || Array.isArray(contracts)) {
+        fail("createx.contracts is missing");
+      } else {
+        const allowed = ["factory", "registry"];
+        const unknown = Object.keys(contracts).filter((name) => !allowed.includes(name));
+        if (unknown.length) fail(`createx.contracts unknown names: ${unknown.join(", ")}`);
+        if (!contracts.factory) fail("createx.contracts.factory is missing");
+        for (const name of Object.keys(contracts)) {
+          const entry = contracts[name];
+          if (!entry || typeof entry !== "object" || Array.isArray(entry)) {
+            fail(`createx.contracts.${name} is not an object`);
+            continue;
+          }
+          for (const salt of ["rawSalt", "guardedSalt"]) {
+            if (typeof entry[salt] !== "string" || !hashPattern.test(entry[salt])) {
+              fail(`createx.contracts.${name}.${salt} is not a 32-byte hash: ${JSON.stringify(entry[salt])}`);
+            }
+          }
+        }
+      }
+    }
+  }
+
   if (manifest.status === "live" && artifacts && Object.values(artifacts).some((a) => !a || !a.address)) {
     fail("a live manifest has an artifact without an address");
   }
@@ -191,6 +225,10 @@ if (process.argv.includes("--teeth")) {
       ["untyped transaction", (m) => { m.artifacts.factory.tx = "0xdeadbeef"; },
         "artifacts.factory.tx is not a typed hash reference"],
       ["wrong path network", (m) => { m.network = "other-network"; }, "expected deployments/evm/other-network.json"],
+      ["bad createx salt", (m) => {
+        m.createx = { address: m.artifacts.factory.address, deployer: m.artifacts.factory.address,
+          contracts: { factory: { rawSalt: "0xdeadbeef", guardedSalt: m.artifacts.factory.codeHash } } };
+      }, "createx.contracts.factory.rawSalt"],
     ];
     for (const [name, mutate, expected] of cases) {
       const copy = structuredClone(sample);

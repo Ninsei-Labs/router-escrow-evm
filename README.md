@@ -328,39 +328,46 @@ tells a working guard from its absence. Earlier mutants (the removed `NotFunded`
 No workflow in this repository sends a transaction. A release is deployed with `forge script`, one network at a time,
 from a clean checkout of a commit that is on `main` and whose `ci` and `security` runs are green.
 
-`tools/evm-networks.json` lists the networks and their chain ids. The tag names the network:
+`tools/evm-networks.json` lists the networks, chain ids, gas token and optional explorer verifier. A release deploys
+one network per manifest. The `contracts-mainnet-<network>-*` and `contracts-testnet-<network>-*` tags follow the
+table; legacy `contracts-mainnet-*` and `contracts-testnet-*` resolve to Arbitrum One and Arbitrum Sepolia.
 
-| Tag | Network |
-| --- | --- |
-| `contracts-testnet-<network>-*` | the matching entry in `tools/evm-networks.json` |
-| `contracts-mainnet-<network>-*` | the matching entry in `tools/evm-networks.json` |
-| legacy `contracts-testnet-*` | Arbitrum Sepolia (421614) |
-| legacy `contracts-mainnet-*` | Arbitrum One (42161) |
+The preferred deployment goes through the canonical CreateX contract with a permissioned CREATE2 salt. The same
+deployer, build and `RELEASE_ID` give the same addresses on every network; the factory and optional registry are
+created in one Forge script run. The operator is a Node script and runs on Linux and Windows (Node 24 + Foundry;
+set `FORGE_BIN`, `CAST_BIN` or `FOUNDRY_DIR` when Foundry is not on `PATH`). It never stores a private key.
 
-1. Check the tree, the RPC and the registry before anything is sent. The two chain ids must be equal: an RPC of
-   another network would deploy there.
-
-   ```bash
-   export TAG=<tag> RPC_URL=<rpc>
-   export NETWORK="$(node tools/evm-network.mjs release "$TAG")" COMMIT="$(git rev-parse HEAD)"
-   export CHAIN_ID="$(node tools/evm-network.mjs field "$NETWORK" chainId)"
-   node tools/check-fingerprint.mjs
-   cast chain-id --rpc-url "$RPC_URL"; echo "$CHAIN_ID"
-   node tools/check-reusable-registry.mjs "deployments/evm/$NETWORK.json" "$NETWORK" "$CHAIN_ID"
-   ```
-
-2. Run the script without `--broadcast` first, then with it. `DEPLOY_REGISTRY=true` only for a network that has no
-   manifest yet: a factory release keeps the network's registry and the makers' records in it.
+1. Preflight only; nothing is sent. The script checks the RPC chain id, CreateX runtime code hash, predicted factory
+   (and registry) addresses, deployer balance, gas estimate with buffer, required funding and shortfall. A shortfall
+   refuses the run.
 
    ```bash
-   forge script script/Deploy.s.sol --rpc-url "$RPC_URL" --account <account> --sender <address> --broadcast
+   export RPC_URL=<rpc> DEPLOYER=<address> RELEASE_ID=<release-id> TAG=<tag>
+   node tools/check-fingerprint.mjs --teeth
+   node tools/deploy-createx.mjs --network arbitrum-sepolia --deploy-registry
    ```
 
-3. Write the manifest from the broadcast file and the chain. The previous one is kept in `deployments/archive`.
+   `--deploy-registry` is only for a network without a manifest or when replacing the registry on purpose. A factory
+   release keeps the existing registry and its makers' records.
+
+2. Broadcast with the Foundry account, after the dry run is clean. `--account` is the normal path; for a local test
+   chain only, `--private-key-env NAME` reads the key from an environment variable.
 
    ```bash
-   bash tools/record-deploy-manifest.sh
+   node tools/deploy-createx.mjs --network arbitrum-sepolia --deploy-registry \
+     --account <foundry-account> --broadcast --confirm
    ```
+
+   The script reads the CreateX `ContractCreation` events, compares the actual addresses with the predictions,
+   checks the factory code hash, `cashier()`, `implementation()` and `implementationCodeHash()`, archives the previous
+   manifest and writes `deployments/evm/<network>.json` through `tools/deploy-manifest.mjs`.
+
+3. Verification runs after the manifest is written when the network has a `verify` block and its API key is set
+   (Arbitrum Sepolia and Arbitrum One use `ARBISCAN_API_KEY`; Ethereum, BSC and Base have their Etherscan keys).
+   Add `--require-verify` to refuse a deployment without verifier readiness, or `--skip-verify` to skip deliberately.
+   Monad, Sei, Robinhood and Arc need their explorer verifier configuration before their first deployment; the script
+   reports that verification is skipped when no verifier is configured. Sources verified are the factory,
+   `NinseiEscrow` at `implementation()`, `NinseiFeeVault` at `cashier()`, and the registry when it was deployed.
 
 4. Open a pull request here with `deployments/`, and the SDK pin pull request with the script. Both are reviewed
    before they are merged.
@@ -369,9 +376,11 @@ from a clean checkout of a commit that is on `main` and whose `ci` and `security
    SDK_TOKEN="$(gh auth token)" bash tools/sync-sdk-pins.sh
    ```
 
-5. Verify the sources with `forge verify-contract`: the factory, `NinseiEscrow` at `implementation()`,
-   `NinseiFeeVault` at `cashier()`, and the registry if it was deployed.
-6. Publish the GitHub Release with the tag on the deployed commit. It is a record and starts nothing.
+5. Publish the GitHub Release with the tag on the deployed commit. It is a record and starts nothing.
+
+The direct-CREATE path (`forge script script/Deploy.s.sol` + `tools/record-deploy-manifest.sh`) remains available for
+old tooling; new releases should use `tools/deploy-createx.mjs`. It also records an optional `createx` block in the
+manifest with the CreateX address, deployer, and raw/guarded salts for factory and registry.
 
 The manifest carries the tag, commit, compiler, factory, cashier, registry, implementation, implementation code
 hash, factory code hash, factory block and typed transaction references. It is the source of truth for the node and
