@@ -277,6 +277,7 @@ contract TokenWithoutTransfer {
 contract FundingToken {
     mapping(address => uint256) public balanceOf;
     mapping(address => mapping(address => uint256)) public allowance;
+    mapping(address => uint256) public nonces;
 
     function mint(address to, uint256 amount) external {
         balanceOf[to] += amount;
@@ -285,6 +286,26 @@ contract FundingToken {
     function approve(address spender, uint256 amount) external returns (bool) {
         allowance[msg.sender][spender] = amount;
         return true;
+    }
+
+    function permitDigest(address owner, address spender, uint256 value, uint256 deadline)
+        external
+        view
+        returns (bytes32)
+    {
+        return keccak256(abi.encode(owner, spender, value, nonces[owner], deadline));
+    }
+
+    /// @dev A minimal EIP-2612-shaped permit: the same selector and argument order the factory calls. The
+    /// signature is over a test digest, not the token's real EIP-712 domain, because this mock is not a token
+    /// implementation; the factory's side - selector, owner, spender, value, deadline and failure path - is real.
+    function permit(address owner, address spender, uint256 value, uint256 deadline, uint8 v, bytes32 r, bytes32 s)
+        external
+    {
+        require(block.timestamp <= deadline, "permit expired");
+        bytes32 digest = keccak256(abi.encode(owner, spender, value, nonces[owner]++, deadline));
+        require(ecrecover(digest, v, r, s) == owner, "permit sig");
+        allowance[owner][spender] = value;
     }
 
     function transfer(address to, uint256 amount) external returns (bool) {
@@ -403,6 +424,9 @@ contract NinseiEscrowTest {
     /// @dev The provider's (maker's) wallet: also the quote signer in the solo case. The key is the same as in
     /// the fixed viem-computed signature vector below.
     uint256 private constant PROVIDER_PK = 0x59c6995e998f97a5a0044966f0945389dc9e86dae88c7a8412f4603b6b78690d;
+    /// @dev A separate user key for the EIP-2612 permit tests; the user is the quoted locker and signs both the
+    /// token permit and nothing else.
+    uint256 private constant PERMIT_PK = 0x1111111111111111111111111111111111111111111111111111111111111111;
     /// @dev A delegated quote key (another pair, also from the format check).
     uint256 private constant DELEG_PK = 0x8b3a350cf5c34c9194ca85829a2df0ec3153be0318b5e2d3348e872092edffba;
 
@@ -2779,6 +2803,72 @@ contract NinseiEscrowTest {
             "the inner funding must hit the token funding lock"
         );
         require(token.balanceOf(LOCKER) == 1_000_000_000 - usedIn, "the outer swap keeps its exact accounting");
+    }
+
+    function testTokenFundingWithPermitNeedsNoPriorApproval() public {
+        uint256 maxIn = 300_000_000;
+        uint256 usedIn = 250_000_000;
+        (FundingToken token, FundingWeth weth, FundingRouter router) = newTokenFunding(maxIn);
+        router.setUsedIn(usedIn);
+        address permitUser = vm.addr(PERMIT_PK);
+        token.mint(permitUser, 1_000_000_000);
+        OrderQuote.Quote memory q = mkQuote(
+            providerAddr(), providerAddr(), permitUser, providerAddr(), AMOUNT, FEE_BPS, FEE_TO, VALID_UNTIL, 1
+        );
+        (bytes32 qr, bytes32 qs, uint8 qv) = signFor(q, address(factory));
+        uint256 deadline = block.timestamp + 1000;
+        bytes32 digest = token.permitDigest(permitUser, address(factory), maxIn, deadline);
+        (uint8 pv, bytes32 pr, bytes32 ps) = vm.sign(PERMIT_PK, digest);
+        NinseiEscrowFactory.TokenPermit memory permit =
+            NinseiEscrowFactory.TokenPermit({deadline: deadline, v: pv, r: pr, s: ps});
+        NinseiEscrowFactory.TokenFunding memory funding = tokenFundingFor(token, weth, router, maxIn);
+        require(token.allowance(permitUser, address(factory)) == 0, "the permit path starts without an approval");
+
+        vm.prank(permitUser);
+        address created = factory.createOrderAndFundWithTokenPermit(q, qr, qs, qv, funding, permit);
+
+        require(created.code.length > 0, "the permit funding must create the escrow");
+        require(token.balanceOf(permitUser) == 1_000_000_000 - usedIn, "the user pays only the token the swap used");
+        require(token.allowance(permitUser, address(factory)) == 0, "the permit allowance is consumed");
+        require(token.balanceOf(address(factory)) == 0, "the factory keeps no token");
+        require(token.allowance(address(factory), address(router)) == 0, "the router allowance is reset");
+        require(address(created).balance == AMOUNT + AMOUNT * FEE_BPS / 10000, "the escrow holds amount plus fee");
+        require(NinseiEscrow(payable(created)).locker() == permitUser, "the permit user is the locker");
+    }
+
+    function testTokenFundingPermitRejectsBadSignatureAndExpiredDeadline() public {
+        uint256 maxIn = 300_000_000;
+        (FundingToken token, FundingWeth weth, FundingRouter router) = newTokenFunding(maxIn);
+        router.setUsedIn(250_000_000);
+        address permitUser = vm.addr(PERMIT_PK);
+        token.mint(permitUser, 1_000_000_000);
+        OrderQuote.Quote memory q =
+            mkQuote(providerAddr(), providerAddr(), permitUser, providerAddr(), AMOUNT, 0, FEE_TO, VALID_UNTIL, 1);
+        (bytes32 qr, bytes32 qs, uint8 qv) = signFor(q, address(factory));
+        NinseiEscrowFactory.TokenFunding memory funding = tokenFundingFor(token, weth, router, maxIn);
+
+        uint256 deadline = block.timestamp + 1000;
+        bytes32 digest = token.permitDigest(permitUser, address(factory), maxIn, deadline);
+        (uint8 badV, bytes32 badR, bytes32 badS) = vm.sign(PROVIDER_PK, digest);
+        NinseiEscrowFactory.TokenPermit memory badPermit =
+            NinseiEscrowFactory.TokenPermit({deadline: deadline, v: badV, r: badR, s: badS});
+        vm.prank(permitUser);
+        vm.expectRevert(NinseiEscrowFactory.TokenPermitFailed.selector);
+        factory.createOrderAndFundWithTokenPermit(q, qr, qs, qv, funding, badPermit);
+
+        uint256 expired = block.timestamp - 1;
+        bytes32 expiredDigest = token.permitDigest(permitUser, address(factory), maxIn, expired);
+        (uint8 expiredV, bytes32 expiredR, bytes32 expiredS) = vm.sign(PERMIT_PK, expiredDigest);
+        NinseiEscrowFactory.TokenPermit memory expiredPermit =
+            NinseiEscrowFactory.TokenPermit({deadline: expired, v: expiredV, r: expiredR, s: expiredS});
+        vm.prank(permitUser);
+        vm.expectRevert(NinseiEscrowFactory.TokenPermitFailed.selector);
+        factory.createOrderAndFundWithTokenPermit(q, qr, qs, qv, funding, expiredPermit);
+
+        require(token.balanceOf(permitUser) == 1_000_000_000, "a bad permit moves no token");
+        require(token.allowance(permitUser, address(factory)) == 0, "a bad permit grants no allowance");
+        require(address(factory).balance == 0, "a bad permit leaves no native coin");
+        require(factory.escrowBySaltFor(permitUser, q.salt) == address(0), "a bad permit creates no escrow");
     }
 
     function testFactoryRejectsDirectNativeCoinWithoutUnwrap() public {

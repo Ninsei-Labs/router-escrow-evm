@@ -23,7 +23,9 @@ NinseiEscrowFactory.sol   deploys the escrow at a predictable address (CREATE2) 
                            `createOrderAndFundWithToken` funds a buy with an ERC-20 in one transaction: it takes the
                            token up to `maxTokenIn`, swaps the exact native deposit through Uniswap v3 SwapRouter02
                            (exact output), unwraps the wrapped native to itself and funds the clone, then refunds
-                           unused token and resets the router allowance.
+                           unused token and resets the router allowance. `createOrderAndFundWithTokenPermit` accepts
+                           an EIP-2612 permit from the caller so a token that supports `permit` needs no separate
+                           approval transaction.
 test/NinseiEscrow.t.sol   escrow tests: quote/registry/fee (both directions)/cashier, the two windows,
                            boundaries, reentry, rescuing surplus (ETH and tokens), the signature vector
 test/NinseiMakerRegistry.t.sol  registry tests: delegation, revocation, the key cap, rights
@@ -92,7 +94,10 @@ For a buy, `createOrderAndFundWithToken` does that exchange and funding in ONE t
 quoted `locker`, the factory takes the token up to `maxTokenIn`, swaps exactly `amount + fee` of WETH through
 Uniswap v3 SwapRouter02 (`exactOutputSingle`), unwraps WETH to native ETH and creates the clone with that exact
 deposit, returning any unused token and resetting the router allowance. The token never enters the escrow;
-fee-on-transfer or rebasing tokens are refused because the balance taken must equal `maxTokenIn`. Tokens that
+fee-on-transfer or rebasing tokens are refused because the balance taken must equal `maxTokenIn`.
+`createOrderAndFundWithTokenPermit` carries an EIP-2612 permit signed by the caller for the factory to spend
+`maxTokenIn`; a token that supports `permit` then needs no separate approval transaction. Tokens without
+EIP-2612 (for example USDT) use the approve entry instead. Tokens that
 accidentally end up on the escrow are **not accounted for** by the contract and it never moves
 them itself: they can only be returned to the depositor with `rescueToken` after closing.
 

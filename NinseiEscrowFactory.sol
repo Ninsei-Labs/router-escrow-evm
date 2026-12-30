@@ -110,6 +110,8 @@ contract NinseiEscrowFactory {
     error TokenTransferFailed();
     /// @notice The token refused `approve`, returned false, or returned a malformed answer.
     error TokenApprovalFailed();
+    /// @notice The EIP-2612 `permit` call failed: the signature, deadline or token support was refused.
+    error TokenPermitFailed();
     /// @notice The token taken in did not equal the approved input cap, so the factory cannot account for it.
     error TokenBalanceMismatch();
     /// @notice The token balances around the swap or the refund did not return to their starting point.
@@ -152,6 +154,14 @@ contract NinseiEscrowFactory {
         uint24 fee;
         uint256 maxTokenIn;
         uint160 sqrtPriceLimitX96;
+    }
+
+    /// @notice An EIP-2612 permit signed by the caller for the factory to spend `maxTokenIn` of the token.
+    struct TokenPermit {
+        uint256 deadline;
+        uint8 v;
+        bytes32 r;
+        bytes32 s;
     }
 
     /// @dev THE IMPLEMENTATION AND THE CASHIER ARE BORN HERE, ONCE PER FACTORY. The factory still takes no arguments:
@@ -217,6 +227,35 @@ contract NinseiEscrowFactory {
         uint8 sigV,
         TokenFunding calldata funding
     ) external payable tokenFundingLocked returns (address escrow) {
+        TokenPermit memory permit;
+        return _createOrderAndFundWithToken(quote, sigR, sigS, sigV, funding, false, permit);
+    }
+
+    /// @notice The same token-funded buy with an EIP-2612 permit signed by the caller, so a token that supports
+    /// `permit` needs no separate approval transaction before this call. The permit authorises the factory to
+    /// spend `funding.maxTokenIn`; the permit fails closed with `TokenPermitFailed` and no token moves.
+    function createOrderAndFundWithTokenPermit(
+        OrderQuote.Quote calldata quote,
+        bytes32 sigR,
+        bytes32 sigS,
+        uint8 sigV,
+        TokenFunding calldata funding,
+        TokenPermit calldata permit
+    ) external payable tokenFundingLocked returns (address escrow) {
+        return _createOrderAndFundWithToken(quote, sigR, sigS, sigV, funding, true, permit);
+    }
+
+    /// @dev The shared token-funded buy. `usePermit` runs EIP-2612 `permit(owner, spender, maxTokenIn, deadline, v,
+    /// r, s)` before the pull; without it the caller's allowance must already cover `maxTokenIn`.
+    function _createOrderAndFundWithToken(
+        OrderQuote.Quote calldata quote,
+        bytes32 sigR,
+        bytes32 sigS,
+        uint8 sigV,
+        TokenFunding calldata funding,
+        bool usePermit,
+        TokenPermit memory permit
+    ) private returns (address escrow) {
         if (msg.value != 0) revert NativeNotAccepted();
         if (quote.locker != msg.sender) revert NotLocker();
         if (quote.claimer != quote.provider || quote.locker == quote.provider) revert TokenFundingOnlyBuy();
@@ -234,6 +273,21 @@ contract NinseiEscrowFactory {
         uint256 tokenBefore = _tokenBalance(funding.token);
         uint256 ethBefore = address(this).balance;
 
+        if (usePermit) {
+            if (!_tokenCall(
+                    funding.token,
+                    abi.encodeWithSelector(
+                        bytes4(keccak256("permit(address,address,uint256,uint256,uint8,bytes32,bytes32)")),
+                        msg.sender,
+                        address(this),
+                        funding.maxTokenIn,
+                        permit.deadline,
+                        permit.v,
+                        permit.r,
+                        permit.s
+                    )
+                )) revert TokenPermitFailed();
+        }
         _tokenTransferFrom(funding.token, msg.sender, address(this), funding.maxTokenIn);
         if (_tokenBalance(funding.token) != tokenBefore + funding.maxTokenIn) revert TokenBalanceMismatch();
         _tokenApprove(funding.token, funding.router, 0);
