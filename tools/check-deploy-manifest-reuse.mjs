@@ -5,7 +5,7 @@
 // address and its original transaction, a missing prior registry must fail closed, and a registry CREATE must win
 // over the prior manifest because that is the explicit replacement path.
 
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -50,6 +50,7 @@ function broadcast(withRegistry) {
   }
   return {
     chain: 421614,
+    commit: "a".repeat(40),
     timestamp: 1760000000000,
     transactions,
     receipts: [{ transactionHash: FACTORY_TX, blockNumber: 326005419 }],
@@ -214,6 +215,33 @@ check(
 const badPriorPath = writeJson("bad-prior.json", { artifacts: {} });
 const badPrior = invoke([...baseArgs(missingRun, join(WORK, "bad-prior-out.json")), "--registry-from", badPriorPath]);
 check("a previous manifest without a registry fails closed", badPrior.status !== 0, firstLine(badPrior.stderr));
+
+const wrongCommitRun = writeJson("wrong-commit-run.json", { ...broadcast(false), commit: "b".repeat(40) });
+const wrongCommitOut = join(WORK, "wrong-commit-out.json");
+const wrongCommit = invoke(baseArgs(wrongCommitRun, wrongCommitOut));
+check(
+  "a broadcast file from another commit is refused",
+  wrongCommit.status !== 0 && wrongCommit.stderr.includes("commit") && !existsSync(wrongCommitOut),
+  firstLine(wrongCommit.stderr),
+);
+
+const wrongChainRun = writeJson("wrong-chain-run.json", { ...broadcast(false), chain: 42161 });
+const wrongChainOut = join(WORK, "wrong-chain-run-out.json");
+const wrongChainRunResult = invoke(baseArgs(wrongChainRun, wrongChainOut));
+check(
+  "a broadcast file from another chain is refused",
+  wrongChainRunResult.status !== 0 && wrongChainRunResult.stderr.includes("chain") && !existsSync(wrongChainOut),
+  firstLine(wrongChainRunResult.stderr),
+);
+
+const missingCommitRun = writeJson("missing-commit-run.json", { ...broadcast(false), commit: undefined });
+const missingCommitOut = join(WORK, "missing-commit-out.json");
+const missingCommit = invoke(baseArgs(missingCommitRun, missingCommitOut));
+check(
+  "a broadcast file without a commit is refused",
+  missingCommit.status !== 0 && missingCommit.stderr.includes("commit") && !existsSync(missingCommitOut),
+  firstLine(missingCommit.stderr),
+);
 
 const newRun = writeJson("new-run.json", broadcast(true));
 const newOut = join(WORK, "new-out.json");

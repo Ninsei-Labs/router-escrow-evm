@@ -10,6 +10,10 @@
 // the EVM variant; a future Tron, Solana or Bitcoin tool writes the same envelope with its own artifacts. The
 // numeric EVM chain id is derived from `caip2` by the SDK; it is not the primary key.
 //
+// The broadcast file must be from this release and this network: its `chain` must equal the network's chain id in
+// `tools/evm-networks.json` and its `commit` must match `--commit`. A stale file from an earlier run is refused
+// before anything is written, so a testnet or mainnet record can never name another release's addresses.
+//
 // Usage:
 //   node tools/deploy-manifest.mjs --run broadcast/Deploy.s.sol/421614/run-latest.json \
 //     --network arbitrum-sepolia --tag contracts-testnet-2026.10.21 --commit <sha> --compiler 0.8.39 \
@@ -74,8 +78,25 @@ if (!/^[0-9a-f]{7,40}$/.test(commit)) throw new Error(`not a commit: ${commit}`)
 if (!tag.trim()) throw new Error("empty --tag");
 
 const run = JSON.parse(readFileSync(runFile, "utf8"));
-const chainId = Number(run.chain);
-if (!Number.isSafeInteger(chainId) || chainId <= 0) throw new Error(`not a chain id: ${run.chain}`);
+const networks = JSON.parse(readFileSync(new URL("./evm-networks.json", import.meta.url), "utf8"));
+const expectedChain = Number(networks[network] && networks[network].chainId);
+if (!Number.isSafeInteger(expectedChain) || expectedChain <= 0) {
+  throw new Error(`network ${network} is not in tools/evm-networks.json`);
+}
+const runChain = Number(run.chain);
+if (!Number.isSafeInteger(runChain) || runChain <= 0) throw new Error(`not a chain id: ${run.chain}`);
+if (runChain !== expectedChain) {
+  throw new Error(`broadcast file chain ${run.chain} does not match network ${network} (expected chain ${expectedChain})`);
+}
+const runCommit = String(run.commit || "").toLowerCase();
+if (!/^[0-9a-f]{7,40}$/.test(runCommit)) {
+  throw new Error(`broadcast file has no commit: ${JSON.stringify(run.commit)}`);
+}
+const wantedCommit = commit.toLowerCase();
+if (!(runCommit.startsWith(wantedCommit) || wantedCommit.startsWith(runCommit))) {
+  throw new Error(`broadcast file commit ${runCommit} does not match --commit ${commit}`);
+}
+const chainId = runChain;
 const caip2 = `eip155:${chainId}`;
 const chainRef = String(chainId);
 
