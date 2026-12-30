@@ -2,11 +2,53 @@
   "arbitrum-sepolia": {
     "chainId": 421614,
     "releasePrefix": "contracts-testnet",
-    "legacy": true
+    "legacy": true,
+    "gasToken": "ETH",
+    "verify": { "verifier": "etherscan", "apiKeyEnv": "ARBISCAN_API_KEY" }
   },
   "arbitrum": {
     "chainId": 42161,
     "releasePrefix": "contracts-mainnet",
-    "legacy": true
+    "legacy": true,
+    "gasToken": "ETH",
+    "verify": { "verifier": "etherscan", "apiKeyEnv": "ARBISCAN_API_KEY" }
+  },
+  "ethereum": {
+    "chainId": 1,
+    "releasePrefix": "contracts-mainnet",
+    "gasToken": "ETH",
+    "verify": { "verifier": "etherscan", "apiKeyEnv": "ETHERSCAN_API_KEY" }
+  },
+  "bsc": {
+    "chainId": 56,
+    "releasePrefix": "contracts-mainnet",
+    "gasToken": "BNB",
+    "verify": { "verifier": "etherscan", "apiKeyEnv": "BSCSCAN_API_KEY" }
+  },
+  "monad": {
+    "chainId": 143,
+    "releasePrefix": "contracts-mainnet",
+    "gasToken": "MON"
+  },
+  "sei": {
+    "chainId": 1329,
+    "releasePrefix": "contracts-mainnet",
+    "gasToken": "SEI"
+  },
+  "robinhood": {
+    "chainId": 4663,
+    "releasePrefix": "contracts-mainnet",
+    "gasToken": "ETH"
+  },
+  "arc": {
+    "chainId": 5042,
+    "releasePrefix": "contracts-mainnet",
+    "gasToken": "USDC"
+  },
+  "base": {
+    "chainId": 8453,
+    "releasePrefix": "contracts-mainnet",
+    "gasToken": "ETH",
+    "verify": { "verifier": "etherscan", "apiKeyEnv": "BASESCAN_API_KEY" }
   }
 }

@@ -1,7 +1,7 @@
 # Deployment manifests
 
 One JSON file per VM and network: `deployments/<vm>/<network>.json`, written by `tools/record-deploy-manifest.sh`
-after a release is deployed (README.md, "Releasing"). A release is tagged `contracts-testnet-<network>-*` or
+for the direct-CREATE path or by `tools/deploy-createx.mjs` for a CreateX deployment (README.md, "Releasing"). A release is tagged `contracts-testnet-<network>-*` or
 `contracts-mainnet-<network>-*`; the legacy `contracts-testnet-*` / `contracts-mainnet-*` tags resolve to the
 Arbitrum entries. One release deploys one network.
 The file is opened as a pull request; it is never pushed straight to `main`. Before the current file is overwritten,
@@ -18,8 +18,12 @@ manifest.
 The file is the source of truth for the node and the clients. Do not copy addresses from a transaction log into a
 config: read this file.
 
-`tools/sync-sdk-pins.sh` copies this manifest to `Ninsei-Labs/sdk` and opens a draft pin pull request there. The SDK
-runs its own generator, so the generated pin module is never edited in this repository.
+`tools/sync-sdk-pins.mjs` (run through the `tools/sync-sdk-pins.sh` wrapper on Linux/macOS, or directly with Node
+on Windows) copies the reviewed manifest[s] to `Ninsei-Labs/sdk` and opens or updates a draft pin pull request there.
+With one release tag it selects every `deployments/evm/*.json` whose `release.tag` equals the tag and puts them in
+one SDK branch and one PR; `NETWORK`/`NETWORKS` narrows the selection. A re-run with the same tag updates the open
+PR with the latest manifest instead of stopping at "already open". The SDK runs its own generator, so the generated
+pin module is never edited in this repository.
 
 ```json
 {
@@ -49,9 +53,22 @@ runs its own generator, so the generated pin module is never edited in this repo
   },
   "transactions": [
     { "contract": "NinseiEscrowFactory", "address": "0x...", "tx": { "kind": "hash", "value": "0x..." } }
-  ]
+  ],
+  "createx": {
+    "address": "0xba5Ed099633D3B313e4D5F7bdc1305d3c28ba5Ed",
+    "deployer": "0x...",
+    "contracts": {
+      "factory": { "rawSalt": "0x...", "guardedSalt": "0x..." },
+      "registry": { "rawSalt": "0x...", "guardedSalt": "0x..." }
+    }
+  }
 }
 ```
+
+`createx` is optional and present on a CreateX deployment; `contracts.registry` is present only when the registry was
+created in the same broadcast. `rawSalt` is the permissioned CreateX salt (`deployer || 0x00 || release tail`) and
+`guardedSalt` the `keccak256(abi.encode(deployer, rawSalt))` value CreateX uses for CREATE2. The transactions list
+points at the CreateX call that emitted `ContractCreation` for the factory and, when deployed, the registry.
 
 The envelope is VM-neutral: `vm`, `caip2`, `chainRef`, `anchor` and `artifacts`. This repository currently deploys
 EVM only, so `vm` is `evm`, `anchor.kind` is `block`, and the artifacts are contracts. A future Tron, Solana or
