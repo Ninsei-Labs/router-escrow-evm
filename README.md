@@ -325,12 +325,20 @@ tells a working guard from its absence. Earlier mutants (the removed `NotFunded`
 
 ## Releasing: one script deploys, a PR records the addresses
 
-No workflow in this repository sends a transaction. A release is deployed with `forge script`, one network at a time,
-from a clean checkout of a commit that is on `main` and whose `ci` and `security` runs are green.
+No workflow in this repository sends a transaction. A release is deployed with `forge script`, one or several
+selected networks in one run, from a clean checkout of a commit that is on `main` and whose `ci` and `security`
+runs are green.
 
-`tools/evm-networks.json` lists the networks, chain ids, gas token and optional explorer verifier. A release deploys
-one network per manifest. The `contracts-mainnet-<network>-*` and `contracts-testnet-<network>-*` tags follow the
-table; legacy `contracts-mainnet-*` and `contracts-testnet-*` resolve to Arbitrum One and Arbitrum Sepolia.
+`tools/evm-networks.json` lists the networks, chain ids, gas token and optional explorer verifier. `--network` accepts
+one slug, several slugs (comma-separated or repeated) or `all`; `all` means the eight mainnet networks, never the
+testnet (name Arbitrum Sepolia explicitly to include it). A multi-network run preflights every selected network first
+and prints one table with chain id, predicted addresses, balance, estimated cost, required funding and shortfall; the
+CreateX code hash is verified before the table. One `--release-id` and one `--tag` are passed unchanged to every
+network, so every manifest of that release carries the same `release.tag`. If any network is short, nothing is sent
+and every shortfall is named.
+Multi-network RPCs come from `RPC_URL_<CHAINID>` (or `RPC_URL_<NETWORK_SLUG_UPPER>`); `--rpc-url` is single-network
+only. `contracts-mainnet-<network>-*` and `contracts-testnet-<network>-*` tags still resolve per network for old
+tooling; legacy `contracts-mainnet-*` and `contracts-testnet-*` resolve to Arbitrum One and Arbitrum Sepolia.
 
 The preferred deployment goes through the canonical CreateX contract with a permissioned CREATE2 salt. The same
 deployer, build and `RELEASE_ID` give the same addresses on every network; the factory and optional registry are
@@ -348,8 +356,12 @@ set `FORGE_BIN`, `CAST_BIN` or `FOUNDRY_DIR` when Foundry is not on `PATH`). It 
    ```
 
    On a network that already has a manifest the factory release keeps the existing registry and its makers'
-   records: do not pass `--deploy-registry`. Pass it only for a network with no manifest, or as an explicit
-   registry replacement that is followed by a maker migration.
+   records: do not pass `--deploy-registry`. Replacing a recorded registry requires both `--deploy-registry` and
+   `--replace-registry` (and a maker migration); the script refuses the replacement without the explicit flag.
+
+   For several networks in one preflight/deploy, pass `--network network-a,network-b` (or `--network all`) and set
+   `RPC_URL_<CHAINID>` per network; no transaction is sent if any selected network is short. In the broadcast step
+   the coordinator runs each network's single-network flow in turn with the same `releaseId` and tag.
 
 2. Broadcast with the Foundry account, after the dry run is clean. `--account` is the normal path; for a local test
    chain only, `--private-key-env NAME` reads the key from an environment variable.
@@ -367,6 +379,11 @@ set `FORGE_BIN`, `CAST_BIN` or `FOUNDRY_DIR` when Foundry is not on `PATH`). It 
    existing `broadcast/DeployCreateX.s.sol/<chainId>/run-latest.json` and continues from events and post-checks
    without sending a transaction. A registry replacement that failed on its second transaction can be recorded
    against the existing registry by running `--resume` without `--deploy-registry`.
+
+   If a multi-network broadcast stops partway (one network failed after earlier ones were sent), do not rerun the
+   multi-network command: it will refuse the already-deployed networks in preflight. Finish each already-deployed
+   network with the single-network `--resume` (or `--verify-only` once its manifest exists), then run each remaining
+   network with the single-network `--broadcast --confirm` command.
 
 3. Verification runs after the manifest is written when the network has a `verify` block and its API key is set
    (Arbitrum Sepolia and Arbitrum One use `ARBISCAN_API_KEY`; Ethereum, BSC and Base have their Etherscan keys).
