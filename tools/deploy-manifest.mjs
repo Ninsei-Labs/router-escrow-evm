@@ -67,7 +67,19 @@ const cashierArg = process.argv.includes("--cashier") ? address(arg("cashier"), 
 const factoryCodeHash = hash(arg("factory-codehash"), "factory-codehash");
 const blockArg = optionalArg("block");
 const registryFrom = optionalArg("registry-from");
+const factoryArg = optionalArg("factory");
+const factoryTxArg = optionalArg("factory-tx");
+const registryArg = optionalArg("registry");
+const registryTxArg = optionalArg("registry-tx");
+const createxAddressArg = optionalArg("createx-address");
+const createxDeployerArg = optionalArg("createx-deployer");
+const factoryRawSaltArg = optionalArg("factory-raw-salt");
+const factoryGuardedSaltArg = optionalArg("factory-guarded-salt");
+const registryRawSaltArg = optionalArg("registry-raw-salt");
+const registryGuardedSaltArg = optionalArg("registry-guarded-salt");
 const out = arg("out");
+
+const hashValue = (value, field) => hash(value, field);
 
 if (!networkPattern.test(network)) throw new Error(`not a network slug: ${network}`);
 if (!/^[0-9a-f]{7,40}$/.test(commit)) throw new Error(`not a commit: ${commit}`);
@@ -84,19 +96,37 @@ const created = (run.transactions || []).filter(
 );
 
 const byName = new Map(created.map((entry) => [entry.contractName, entry]));
-const factory = byName.get("NinseiEscrowFactory");
-const nestedCashier = byName.get("NinseiFeeVault");
-const createdRegistry = byName.get("NinseiMakerRegistry");
+let factoryAddress;
+let factoryTx;
+let nestedCashier = byName.get("NinseiFeeVault");
+let createdRegistry = byName.get("NinseiMakerRegistry");
 
-if (!factory) throw new Error("the broadcast file has no NinseiEscrowFactory");
-address(factory.contractAddress, "factory");
+if (factoryArg !== null) {
+  // CREATE2 through CreateX: the factory and registry are not top-level CREATE entries in the broadcast file.
+  // The operator script passes the verified addresses, CreateX transaction hashes and salts explicitly.
+  factoryAddress = address(factoryArg, "factory");
+  if (factoryTxArg === null) throw new Error("--factory-tx is required with --factory");
+  factoryTx = tx(factoryTxArg);
+} else {
+  const factory = byName.get("NinseiEscrowFactory");
+  if (!factory) throw new Error("the broadcast file has no NinseiEscrowFactory");
+  factoryAddress = address(factory.contractAddress, "factory");
+  factoryTx = tx(factory.hash);
+}
 if (cashierArg === null && !nestedCashier) throw new Error("the broadcast file has no NinseiFeeVault");
 
 let registryAddress;
 let registryTx;
-if (createdRegistry) {
+let registryDeployed = false;
+if (registryArg !== null) {
+  registryAddress = address(registryArg, "registry");
+  if (registryTxArg === null) throw new Error("--registry-tx is required with --registry");
+  registryTx = tx(registryTxArg);
+  registryDeployed = true;
+} else if (createdRegistry) {
   registryAddress = address(createdRegistry.contractAddress, "registry");
   registryTx = tx(createdRegistry.hash);
+  registryDeployed = true;
 } else if (registryFrom !== null) {
   const reused = readReusableRegistry(registryFrom, { network, chainId });
   registryAddress = reused.address;
@@ -107,7 +137,7 @@ if (createdRegistry) {
 
 const receipts = Array.isArray(run.receipts) ? run.receipts : [];
 const receipt = receipts.find(
-  (entry) => String(entry.transactionHash || "").toLowerCase() === String(factory.hash || "").toLowerCase(),
+  (entry) => String(entry.transactionHash || "").toLowerCase() === String(factoryTx.value || "").toLowerCase(),
 );
 const block = blockArg === null ? receipt?.blockNumber : blockArg;
 if (block === undefined || block === null || block === "") {
@@ -129,18 +159,18 @@ const artifacts = {
   factory: {
     role: "factory",
     kind: "contract",
-    address: factory.contractAddress,
+    address: factoryAddress,
     addressFormat: "hex-20",
     codeHash: factoryCodeHash,
     hashKind: "keccak256",
-    tx: tx(factory.hash),
+    tx: factoryTx,
   },
   cashier: {
     role: "cashier",
     kind: "contract",
     address: cashierAddress,
     addressFormat: "hex-20",
-    tx: tx(factory.hash),
+    tx: factoryTx,
   },
   registry: {
     role: "registry",
@@ -156,9 +186,42 @@ const artifacts = {
     addressFormat: "hex-20",
     codeHash: implementationCodeHash,
     hashKind: "keccak256",
-    tx: tx(factory.hash),
+    tx: factoryTx,
   },
 };
+
+let createx;
+if (
+  createxAddressArg !== null || createxDeployerArg !== null || factoryRawSaltArg !== null
+  || factoryGuardedSaltArg !== null || registryRawSaltArg !== null || registryGuardedSaltArg !== null
+) {
+  if (
+    createxAddressArg === null || createxDeployerArg === null || factoryRawSaltArg === null
+    || factoryGuardedSaltArg === null
+  ) {
+    throw new Error("createx block needs --createx-address, --createx-deployer, --factory-raw-salt and --factory-guarded-salt");
+  }
+  const contracts = {
+    factory: {
+      rawSalt: hashValue(factoryRawSaltArg, "createx.factory.rawSalt"),
+      guardedSalt: hashValue(factoryGuardedSaltArg, "createx.factory.guardedSalt"),
+    },
+  };
+  if (registryDeployed) {
+    if (registryRawSaltArg === null || registryGuardedSaltArg === null) {
+      throw new Error("createx block needs --registry-raw-salt and --registry-guarded-salt for a deployed registry");
+    }
+    contracts.registry = {
+      rawSalt: hashValue(registryRawSaltArg, "createx.registry.rawSalt"),
+      guardedSalt: hashValue(registryGuardedSaltArg, "createx.registry.guardedSalt"),
+    };
+  }
+  createx = {
+    address: address(createxAddressArg, "createx.address"),
+    deployer: address(createxDeployerArg, "createx.deployer"),
+    contracts,
+  };
+}
 
 const manifest = {
   schema: 2,
@@ -178,11 +241,17 @@ const manifest = {
     value: String(blockNumber),
   },
   artifacts,
-  transactions: created.map((entry) => ({
-    contract: entry.contractName,
-    address: entry.contractAddress,
-    tx: tx(entry.hash),
-  })),
+  ...(createx ? { createx } : {}),
+  transactions: factoryArg !== null
+    ? [
+      { contract: "NinseiEscrowFactory", address: factoryAddress, tx: factoryTx },
+      ...(registryDeployed ? [{ contract: "NinseiMakerRegistry", address: registryAddress, tx: registryTx }] : []),
+    ]
+    : created.map((entry) => ({
+      contract: entry.contractName,
+      address: entry.contractAddress,
+      tx: tx(entry.hash),
+    })),
 };
 
 mkdirSync(dirname(out), { recursive: true });

@@ -4,6 +4,7 @@ mvp/contracts/NinseiFeeVault.sol 9a48c22dedafbee012fa08a2c0d162d1b4354745
 mvp/contracts/NinseiMakerRegistry.sol 83b85d0e00979b70a0bdfdebbaa698651ec2ccda
 mvp/contracts/OrderQuote.sol ebf26cc8fe5c7a561a087ced48fb14c70f629984
 mvp/contracts/script/Deploy.s.sol 9605b7353c71c8fad31a36a04821012cc0188d9a
+mvp/contracts/script/DeployCreateX.s.sol 54424c21a4085e74f7d797f61bc8bd8434e7e53a
 mvp/contracts/script/TestOrder.s.sol c5621d93c27591f1fed90269370af41baab0b445
 mvp/contracts/test/BirthInvariant.t.sol 04a254241504dc434e9c501bd6aae0902e86dbcd
 mvp/contracts/test/DeploymentFork.t.sol 476803f371f68fcfc9fb51a31bd212301bb6c8b0
