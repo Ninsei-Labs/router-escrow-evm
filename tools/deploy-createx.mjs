@@ -81,6 +81,7 @@ if (opts.flags.has("help") || opts.flags.has("h")) {
   console.log(
     "usage: node tools/deploy-createx.mjs --network <slug> --deployer <address> --release-id <id> --rpc-url <url> [options]\n"
     + "options: --tag <tag> --account <foundry-account> --private-key-env <ENV> --deploy-registry\n"
+    + "         --replace-registry (with --deploy-registry) replace an existing recorded registry deliberately\n"
     + "         --reserve-releases <n> --gas-buffer-bps <n> --broadcast --confirm --skip-verify --require-verify\n"
     + "         --resume          resume after a broadcast using the existing broadcast file\n"
     + "         --verify-only     verify the sources in the existing manifest (no RPC, no broadcast)",
@@ -103,14 +104,16 @@ const reserveReleases = Number(opts["reserve-releases"] || process.env.RESERVE_R
 const gasBufferBps = Number(opts["gas-buffer-bps"] || process.env.GAS_BUFFER_BPS || 2500);
 const broadcast = opts.flags.has("broadcast") || process.env.BROADCAST === "true";
 const confirm = opts.flags.has("confirm") || process.env.CONFIRM === "true";
-const skipVerify = opts.flags.has("skip-verify");
-const requireVerify = opts.flags.has("require-verify");
+const skipVerify = opts.flags.has("skip-verify") || process.env.SKIP_VERIFY === "true";
+const requireVerify = opts.flags.has("require-verify") || process.env.REQUIRE_VERIFY === "true";
+const replaceRegistry = opts.flags.has("replace-registry") || process.env.REPLACE_REGISTRY === "true";
 if (!verifyOnly) {
   if (!rpcUrl) fail("no RPC URL: pass --rpc-url or set RPC_URL");
   if (!/^0x[0-9a-f]{40}$/.test(deployer)) fail("no deployer: pass --deployer or set DEPLOYER");
   if (!releaseId) fail("no release id: pass --release-id or set RELEASE_ID");
   if (!Number.isSafeInteger(reserveReleases) || reserveReleases < 1) fail("--reserve-releases must be a positive integer");
   if (!Number.isSafeInteger(gasBufferBps) || gasBufferBps < 0) fail("--gas-buffer-bps must be a non-negative integer");
+  if (replaceRegistry && !deployRegistry) fail("--replace-registry requires --deploy-registry");
 }
 
 let rpcId = 1;
@@ -368,6 +371,15 @@ async function main() {
     } else {
       throw new Error(`no existing manifest for ${networkName}: pass --deploy-registry for a first deployment`);
     }
+  } else if (!resume && existsSync(existingManifest)) {
+    const prior = JSON.parse(readFileSync(existingManifest, "utf8"));
+    if (prior.artifacts && prior.artifacts.registry && prior.artifacts.registry.address && !replaceRegistry) {
+      throw new Error(
+        `${networkName} already records registry ${prior.artifacts.registry.address}; a factory release keeps it. `
+        + "Pass --replace-registry together with --deploy-registry only for an explicit registry replacement and "
+        + "maker migration"
+      );
+    }
   }
 
   const tag = opts.tag || process.env.TAG || "";
@@ -417,7 +429,6 @@ async function main() {
         registryNew: Boolean(predicted.registry),
         verifyConfigured: Boolean(verifyConfig),
         verifyKeyReady,
-        createxCodeHashOk: true,
       };
       console.log(`__PLAN__${JSON.stringify(plan)}`);
       return;

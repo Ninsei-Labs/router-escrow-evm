@@ -36,7 +36,7 @@ for (let i = 0; i < argv.length; i += 1) {
     i += 1;
     continue;
   }
-  if (arg === "--broadcast" || arg === "--confirm") {
+  if (arg === "--broadcast" || arg === "--confirm" || arg === "--plan-json") {
     continue;
   }
   baseArgs.push(arg);
@@ -48,7 +48,13 @@ for (let i = 0; i < argv.length; i += 1) {
 
 let networks = [...new Set(rawValues)];
 if (!networks.length) fail("--network is required");
-if (networks.includes("all")) networks = Object.keys(NETWORKS);
+if (networks.includes("all")) {
+  const explicit = networks.filter((name) => name !== "all");
+  const mainnets = Object.entries(NETWORKS)
+    .filter(([, cfg]) => cfg.releasePrefix === "contracts-mainnet")
+    .map(([name]) => name);
+  networks = [...new Set([...mainnets, ...explicit])];
+}
 for (const name of networks) {
   if (!NETWORKS[name]) fail(`unknown network: ${name} (see tools/evm-networks.json)`);
 }
@@ -157,7 +163,14 @@ for (const plan of plans) {
     { cwd: ROOT, env: process.env, stdio: "inherit" },
   );
   if (result.error) fail(`broadcast of ${plan.network} could not run: ${result.error.message}`);
-  if (result.status !== 0) fail(`broadcast of ${plan.network} failed with exit ${result.status}; earlier networks may already be deployed`);
+  if (result.status !== 0) {
+    fail(
+      `broadcast of ${plan.network} failed with exit ${result.status}; earlier networks may already be deployed. `
+      + "Do not rerun this multi-network command. Finish each already-deployed network with "
+      + "`node tools/deploy-createx.mjs --network <name> ... --resume` (or `--verify-only` after its manifest exists), "
+      + "and run each remaining network with the same single-network command and --broadcast --confirm."
+    );
+  }
 }
 console.log("");
 console.log(`deployed ${plans.length} network(s) with release tag ${valueAfter(argv, "--tag") || process.env.TAG}`);
