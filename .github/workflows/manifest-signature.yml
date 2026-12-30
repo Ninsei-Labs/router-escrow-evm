@@ -1,0 +1,39 @@
+name: Manifest signature
+
+# Every pull request that adds or changes a deployment manifest must carry a detached OpenPGP signature made by
+# the Ninsei Labs release signing subkey. This workflow runs even on draft pull requests so a missing or wrong
+# signature is visible before review. It needs no deployer key and never signs anything.
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  manifest-signature:
+    name: Manifest signature
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+
+      - name: Set up Node
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '24.24.0'
+
+      - name: Manifest signature guard self-test
+        run: node tools/check-manifest-signature.mjs --self-test
+
+      - name: Check manifest signatures
+        if: github.event_name == 'pull_request'
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.sha }}
+        run: node tools/check-manifest-signature.mjs --base "$BASE_SHA" --head "$HEAD_SHA"

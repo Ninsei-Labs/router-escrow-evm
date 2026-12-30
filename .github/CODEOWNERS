@@ -1,1 +1,6 @@
 * @aleksraiden
+
+# Release signing material and the verifier require both maintainers' review.
+/release-key.asc @aleksraiden @eightjean
+/tools/check-manifest-signature.mjs @aleksraiden @eightjean
+/.github/workflows/manifest-signature.yml @aleksraiden @eightjean
