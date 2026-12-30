@@ -5,6 +5,26 @@ import {NinseiEscrow} from "./NinseiEscrow.sol";
 import {NinseiFeeVault} from "./NinseiFeeVault.sol";
 import {OrderQuote} from "./OrderQuote.sol";
 
+/// @dev What the factory needs from a Uniswap v3 SwapRouter02 to turn a token into its wrapped native.
+interface ISwapRouter02 {
+    struct ExactOutputSingleParams {
+        address tokenIn;
+        address tokenOut;
+        uint24 fee;
+        address recipient;
+        uint256 amountOut;
+        uint256 amountInMaximum;
+        uint160 sqrtPriceLimitX96;
+    }
+
+    function exactOutputSingle(ExactOutputSingleParams calldata params) external payable returns (uint256 amountIn);
+}
+
+/// @dev What the factory needs from the wrapped native token.
+interface IWETH9 {
+    function withdraw(uint256 wad) external;
+}
+
 /// @title NinseiEscrowFactory - creation of one order's escrow
 /// @notice There is no order registry here and there will not be: the list is rebuilt from events, so a client needs
 /// neither our database nor access to our services - only the factory address and its deployment block.
@@ -25,8 +45,9 @@ import {OrderQuote} from "./OrderQuote.sol";
 /// the SAME build would carry two different `extcodehash` values - and the interface policy "one code, one
 /// hash" (a provider may run their own factory of the same code; the client checks the code) would break.
 /// In storage the address does not touch the factory's code, so the code is one value for all deployments.
-// The factory keeps no ETH: every payable entry forwards msg.value to the clone in the same call, and a withdraw
-// function would create a path for money it never holds.
+// The factory keeps no ETH: the native entry forwards msg.value to the clone in the same call; the token-funded
+// entry receives native coin only from the wrapped native during its own unwrap and forwards the exact deposit in
+// that same call. A withdraw function would create a path for money it never holds.
 // aderyn-fp-next-line(contract-locks-ether)
 contract NinseiEscrowFactory {
     /// @notice The order has been created. All fields, so a side can check the order against the chain, not against chat.
@@ -70,6 +91,35 @@ contract NinseiEscrowFactory {
     /// deployment must equal the live `codehash` of the implementation: otherwise the clones would execute
     /// foreign logic. The client checks the same pair (`implementation`, `implementationCodeHash`) on chain.
     error ImplementationCodeMismatch();
+    /// @notice The token-funded entry only pays the provider's side of a buy. A sale deposits native coin,
+    /// which is already the asset the escrow holds, and a malformed direction is refused before any token moves.
+    error TokenFundingOnlyBuy();
+    /// @notice The token-funded entry takes no native coin: value for the escrow is produced only by the swap.
+    error NativeNotAccepted();
+    /// @notice A token callback tried to enter the token-funded entry again while its balances are open.
+    error TokenFundingReentrant();
+    /// @notice The token, wrapped native or router was empty or named the same address twice.
+    error TokenNotSupported();
+    /// @notice The router address carries no code.
+    error RouterHasNoCode();
+    /// @notice The wrapped native address carries no code.
+    error WethHasNoCode();
+    /// @notice A zero input cap would allow the swap to take nothing and cannot pay the order.
+    error MaxTokenInZero();
+    /// @notice The token refused `transfer` or `transferFrom`, returned false, or returned a malformed answer.
+    error TokenTransferFailed();
+    /// @notice The token refused `approve`, returned false, or returned a malformed answer.
+    error TokenApprovalFailed();
+    /// @notice The token taken in did not equal the approved input cap, so the factory cannot account for it.
+    error TokenBalanceMismatch();
+    /// @notice The token balances around the swap or the refund did not return to their starting point.
+    error TokenAccounting();
+    /// @notice Unwrapping the wrapped native failed.
+    error WethWithdrawFailed();
+    /// @notice The native balance changed by any amount other than the exact escrow deposit.
+    error UnexpectedEth();
+    /// @notice The factory accepts native coin only from the wrapped native during an unwrap.
+    error EthNotWeth();
 
     /// @notice The shared implementation every order's clone delegatecalls. Deployed once, here, in the constructor.
     address public implementation;
@@ -87,6 +137,22 @@ contract NinseiEscrowFactory {
     /// @notice Legacy global salt lookup: the first escrow written for a salt. Kept for compatibility. A second
     /// locker using the same salt does not overwrite or hide it; new callers can use `escrowBySaltFor`.
     mapping(bytes32 => address) private _escrowBySalt;
+    /// @notice Guards the token-funded entry against a callback re-entering it while its token and native
+    /// balances are open. The native entry creates the escrow immediately and shares no temporary balance.
+    bool private _tokenFundingActive;
+    /// @notice The wrapped native allowed to send native coin during its own unwrap in the token-funded entry.
+    address private _activeWeth;
+
+    /// @notice The parameters of the token-to-native leg. The router and the wrapped native are supplied by the
+    /// caller for the chain at hand; the factory has never carried network-specific constants.
+    struct TokenFunding {
+        address token;
+        address weth;
+        address router;
+        uint24 fee;
+        uint256 maxTokenIn;
+        uint160 sqrtPriceLimitX96;
+    }
 
     /// @dev THE IMPLEMENTATION AND THE CASHIER ARE BORN HERE, ONCE PER FACTORY. The factory still takes no arguments:
     /// both its code-derived hash and the implementation's address are part of the code the interface policy checks.
@@ -97,6 +163,12 @@ contract NinseiEscrowFactory {
         implementation = address(impl);
         implementationCodeHash = keccak256(type(NinseiEscrow).runtimeCode);
         cashier = address(new NinseiFeeVault());
+    }
+
+    /// @notice The native balance can arrive only when the wrapped native unwraps the exact deposit during
+    /// `createOrderAndFundWithToken`. Every other sender is refused, so the factory still holds no native coin.
+    receive() external payable {
+        if (_activeWeth == address(0) || msg.sender != _activeWeth) revert EthNotWeth();
     }
 
     /// @notice The EIP-712 domain separator under which THIS factory's quotes are signed. The answer is public so
@@ -128,25 +200,81 @@ contract NinseiEscrowFactory {
     {
         if (msg.value == 0) revert NothingToFund();
         if (quote.locker != msg.sender) revert NotLocker();
-        escrow = _create(quote, sigR, sigS, sigV);
-        emit OrderCreated(
-            escrow,
-            quote.locker,
-            quote.claimer,
-            quote.commitHalfLocker,
-            quote.commitHalfClaimer,
-            quote.edPointLocker,
-            quote.edPointClaimer,
-            quote.edViewPointLocker,
-            quote.amount,
-            quote.xmrAmount,
-            quote.readyBy,
-            quote.t1,
-            quote.salt,
-            quote.registry,
-            quote.provider,
-            quote.quoteKey
-        );
+        escrow = _create(quote, sigR, sigS, sigV, msg.value);
+        _emitOrderCreated(escrow, quote);
+    }
+
+    /// @notice Create and fund a buy order with an ERC-20 token in ONE transaction. The caller is the quoted
+    /// `locker`; the factory takes at most `maxTokenIn`, swaps exactly `quote.amount + quote.fee` of wrapped
+    /// native to itself through the declared Uniswap v3 router, unwraps it to native coin and passes that exact
+    /// deposit to the clone. Any token the swap did not use returns to the caller in the same transaction.
+    /// @dev The swap uses exact output: the escrow requires exactly `amount + fee`, and there is no surplus native
+    /// coin to refund. Token approval to the router is reset to zero after the swap.
+    function createOrderAndFundWithToken(
+        OrderQuote.Quote calldata quote,
+        bytes32 sigR,
+        bytes32 sigS,
+        uint8 sigV,
+        TokenFunding calldata funding
+    ) external payable tokenFundingLocked returns (address escrow) {
+        if (msg.value != 0) revert NativeNotAccepted();
+        if (quote.locker != msg.sender) revert NotLocker();
+        if (quote.claimer != quote.provider || quote.locker == quote.provider) revert TokenFundingOnlyBuy();
+        if (quote.amount == 0) revert NothingToFund();
+        if (
+            funding.token == address(0) || funding.weth == address(0) || funding.token == funding.weth
+                || funding.token == funding.router
+        ) revert TokenNotSupported();
+        if (funding.token.code.length == 0) revert TokenNotSupported();
+        if (funding.router == address(0) || funding.router.code.length == 0) revert RouterHasNoCode();
+        if (funding.weth.code.length == 0) revert WethHasNoCode();
+        if (funding.maxTokenIn == 0) revert MaxTokenInZero();
+
+        uint256 required = quote.amount + quote.fee;
+        uint256 tokenBefore = _tokenBalance(funding.token);
+        uint256 ethBefore = address(this).balance;
+
+        _tokenTransferFrom(funding.token, msg.sender, address(this), funding.maxTokenIn);
+        if (_tokenBalance(funding.token) != tokenBefore + funding.maxTokenIn) revert TokenBalanceMismatch();
+        _tokenApprove(funding.token, funding.router, 0);
+        _tokenApprove(funding.token, funding.router, funding.maxTokenIn);
+        uint256 amountIn = ISwapRouter02(funding.router)
+            .exactOutputSingle(
+                ISwapRouter02.ExactOutputSingleParams({
+                    tokenIn: funding.token,
+                    tokenOut: funding.weth,
+                    fee: funding.fee,
+                    recipient: address(this),
+                    amountOut: required,
+                    amountInMaximum: funding.maxTokenIn,
+                    sqrtPriceLimitX96: funding.sqrtPriceLimitX96
+                })
+            );
+        if (amountIn > funding.maxTokenIn) revert TokenAccounting();
+        _tokenApprove(funding.token, funding.router, 0);
+
+        uint256 tokenAfterSwap = _tokenBalance(funding.token);
+        if (tokenAfterSwap < tokenBefore) revert TokenAccounting();
+        _activeWeth = funding.weth;
+        (bool withdrawn,) = funding.weth.call(abi.encodeWithSelector(IWETH9.withdraw.selector, required));
+        if (!withdrawn) revert WethWithdrawFailed();
+        _activeWeth = address(0);
+        if (address(this).balance != ethBefore + required) revert UnexpectedEth();
+
+        uint256 leftover = tokenAfterSwap - tokenBefore;
+        if (leftover > 0) _tokenTransfer(funding.token, msg.sender, leftover);
+        if (_tokenBalance(funding.token) != tokenBefore) revert TokenAccounting();
+
+        escrow = _create(quote, sigR, sigS, sigV, required);
+        if (address(this).balance != ethBefore) revert UnexpectedEth();
+        _emitOrderCreated(escrow, quote);
+    }
+
+    modifier tokenFundingLocked() {
+        if (_tokenFundingActive) revert TokenFundingReentrant();
+        _tokenFundingActive = true;
+        _;
+        _tokenFundingActive = false;
     }
 
     /// @notice Predict the order address without creating it.
@@ -169,7 +297,7 @@ contract NinseiEscrowFactory {
     /// @dev The common birth of the escrow: the implementation checks, then CREATE2 of the clone,
     /// then `initialize` in the SAME transaction (there is no window in which a clone exists without conditions).
     /// The conditions are inside the init code; the cashier comes in the quote, not as an argument.
-    function _create(OrderQuote.Quote calldata quote, bytes32 sigR, bytes32 sigS, uint8 sigV)
+    function _create(OrderQuote.Quote calldata quote, bytes32 sigR, bytes32 sigS, uint8 sigV, uint256 value)
         private
         returns (address escrow)
     {
@@ -189,8 +317,69 @@ contract NinseiEscrowFactory {
         if (escrow == address(0)) revert CloneFailed();
         _escrowBySaltFor[quote.locker][salt] = escrow;
         if (_escrowBySalt[salt] == address(0)) _escrowBySalt[salt] = escrow;
-        // THE CONDITIONS AND THE MONEY ENTER TOGETHER, IN THE SAME TRANSACTION. `msg.value` goes to the clone.
-        NinseiEscrow(payable(escrow)).initialize{value: msg.value}();
+        // THE CONDITIONS AND THE MONEY ENTER TOGETHER, IN THE SAME TRANSACTION. `value` goes to the clone.
+        NinseiEscrow(payable(escrow)).initialize{value: value}();
+    }
+
+    /// @dev One event shape for both entries, so a reader sees every order the same way.
+    function _emitOrderCreated(address escrow, OrderQuote.Quote calldata quote) private {
+        emit OrderCreated(
+            escrow,
+            quote.locker,
+            quote.claimer,
+            quote.commitHalfLocker,
+            quote.commitHalfClaimer,
+            quote.edPointLocker,
+            quote.edPointClaimer,
+            quote.edViewPointLocker,
+            quote.amount,
+            quote.xmrAmount,
+            quote.readyBy,
+            quote.t1,
+            quote.salt,
+            quote.registry,
+            quote.provider,
+            quote.quoteKey
+        );
+    }
+
+    /// @dev ERC-20 calls accept the common forms: `true`, no return data (USDT-style), and refuse false or a
+    /// malformed reply. The token is supplied by the caller and every balance around it is checked by the entry.
+    function _tokenCall(address token, bytes memory data) private returns (bool success) {
+        (bool ok, bytes memory reply) = token.call(data);
+        if (!ok) return false;
+        if (reply.length == 0) return true;
+        if (reply.length != 32) return false;
+        return abi.decode(reply, (uint256)) != 0;
+    }
+
+    function _tokenBalance(address token) private view returns (uint256 balance) {
+        (bool ok, bytes memory reply) =
+            token.staticcall(abi.encodeWithSelector(bytes4(keccak256("balanceOf(address)")), address(this)));
+        if (!ok || reply.length != 32) revert TokenAccounting();
+        balance = abi.decode(reply, (uint256));
+    }
+
+    function _tokenTransferFrom(address token, address from, address to, uint256 amount) private {
+        if (!_tokenCall(
+                token,
+                abi.encodeWithSelector(bytes4(keccak256("transferFrom(address,address,uint256)")), from, to, amount)
+            )) {
+            revert TokenTransferFailed();
+        }
+    }
+
+    function _tokenTransfer(address token, address to, uint256 amount) private {
+        if (!_tokenCall(token, abi.encodeWithSelector(bytes4(keccak256("transfer(address,uint256)")), to, amount))) {
+            revert TokenTransferFailed();
+        }
+    }
+
+    function _tokenApprove(address token, address spender, uint256 amount) private {
+        if (!_tokenCall(token, abi.encodeWithSelector(bytes4(keccak256("approve(address,uint256)")), spender, amount)))
+        {
+            revert TokenApprovalFailed();
+        }
     }
 
     /// @dev THE INIT CODE OF ONE ORDER (issue #114). Three parts:

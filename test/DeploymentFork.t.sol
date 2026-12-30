@@ -49,7 +49,7 @@ contract DeploymentForkTest {
         require(implementation.codehash == implementationCodeHash, "implementation code hash differs from the manifest");
         require(registry.code.length != 0, "registry has no code at the pinned block");
 
-        NinseiEscrowFactory factory = NinseiEscrowFactory(factoryAddress);
+        NinseiEscrowFactory factory = NinseiEscrowFactory(payable(factoryAddress));
         require(factory.cashier() == cashier, "cashier differs from the manifest");
         require(factory.implementation() == implementation, "implementation address differs from the manifest");
         require(

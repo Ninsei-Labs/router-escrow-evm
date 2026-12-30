@@ -20,6 +20,10 @@ NinseiEscrowFactory.sol   deploys the escrow at a predictable address (CREATE2) 
                            and ONE NinseiFeeVault in its constructor. The vault is exposed as `cashier()`; every
                            escrow requires the quote's cashier to equal it. It has NO fee settings - the rate and
                            the recipient are in the signed order conditions, and the registry is an order parameter.
+                           `createOrderAndFundWithToken` funds a buy with an ERC-20 in one transaction: it takes the
+                           token up to `maxTokenIn`, swaps the exact native deposit through Uniswap v3 SwapRouter02
+                           (exact output), unwraps the wrapped native to itself and funds the clone, then refunds
+                           unused token and resets the router allowance.
 test/NinseiEscrow.t.sol   escrow tests: quote/registry/fee (both directions)/cashier, the two windows,
                            boundaries, reentry, rescuing surplus (ETH and tokens), the signature vector
 test/NinseiMakerRegistry.t.sol  registry tests: delegation, revocation, the key cap, rights
@@ -83,8 +87,13 @@ by the tests (see below).
 
 Only **native ETH** in settlement, no ERC-20: a token issuer can freeze the contract or the recipient's
 address after the half is revealed, while fee-on-transfer/rebasing tokens break exact amount accounting - and
-an inaccuracy after the half is revealed is irreversible. A token is exchanged for ETH **before** the escrow (in the same
-transaction). Tokens that accidentally end up on the escrow are **not accounted for** by the contract and it never moves
+an inaccuracy after the half is revealed is irreversible. A token is exchanged for ETH **before** the escrow.
+For a buy, `createOrderAndFundWithToken` does that exchange and funding in ONE transaction: the caller is the
+quoted `locker`, the factory takes the token up to `maxTokenIn`, swaps exactly `amount + fee` of WETH through
+Uniswap v3 SwapRouter02 (`exactOutputSingle`), unwraps WETH to native ETH and creates the clone with that exact
+deposit, returning any unused token and resetting the router allowance. The token never enters the escrow;
+fee-on-transfer or rebasing tokens are refused because the balance taken must equal `maxTokenIn`. Tokens that
+accidentally end up on the escrow are **not accounted for** by the contract and it never moves
 them itself: they can only be returned to the depositor with `rescueToken` after closing.
 
 ## The fee: immutable, but a fee
