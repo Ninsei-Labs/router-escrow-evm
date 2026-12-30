@@ -92,7 +92,9 @@ if (opts.flags.has("help") || opts.flags.has("h")) {
     + "         --reserve-releases <n> --gas-buffer-bps <n> --broadcast --confirm --skip-verify --require-verify\n"
     + "         --plan-json       internal preflight-only handoff; returns before broadcast, never combine with --broadcast\n"
     + "         --resume          resume after a broadcast using the existing broadcast file\n"
-    + "         --verify-only     verify the sources in the existing manifest (no RPC, no broadcast)",
+    + "         --verify-only     verify the sources in the existing manifest (no RPC, no broadcast)\n"
+    + "         --verify-manifest-signature\n"
+    + "                           verify the detached .asc signature of an existing manifest (no RPC, no broadcast)",
   );
   process.exit(0);
 }
@@ -104,6 +106,7 @@ if (!network) fail(`unknown network: ${networkName} (see tools/evm-networks.json
 const chainId = Number(network.chainId);
 const verifyOnly = opts.flags.has("verify-only");
 const resume = opts.flags.has("resume");
+const verifyManifestSignature = opts.flags.has("verify-manifest-signature");
 const rpcUrl = opts["rpc-url"] || process.env.RPC_URL || process.env[`RPC_URL_${chainId}`] || process.env[`RPC_URL_${networkName.toUpperCase().replace(/[^A-Z0-9]/g, "_")}`] || "";
 const deployer = (opts.deployer || process.env.DEPLOYER || "").toLowerCase();
 const releaseId = opts["release-id"] || process.env.RELEASE_ID || "";
@@ -115,6 +118,23 @@ const confirm = opts.flags.has("confirm") || process.env.CONFIRM === "true";
 const skipVerify = opts.flags.has("skip-verify") || process.env.SKIP_VERIFY === "true";
 const requireVerify = opts.flags.has("require-verify") || process.env.REQUIRE_VERIFY === "true";
 const replaceRegistry = opts.flags.has("replace-registry") || process.env.REPLACE_REGISTRY === "true";
+if (verifyManifestSignature) {
+  const manifestRel = `deployments/evm/${networkName}.json`;
+  const signatureRel = manifestRel + ".asc";
+  if (!existsSync(join(ROOT, manifestRel))) fail(`no manifest at ${manifestRel} to verify`);
+  if (!existsSync(join(ROOT, signatureRel))) {
+    fail(`missing detached signature ${signatureRel}: sign the exact manifest bytes before opening the pull request`);
+  }
+  const verified = spawnSync("gpg", ["--batch", "--no-tty", "--verify", signatureRel, manifestRel],
+    { cwd: ROOT, encoding: "utf8" });
+  if (verified.error) fail(`cannot run gpg to verify ${signatureRel}: ${verified.error.message}`);
+  if (verified.status !== 0) {
+    const detail = `${verified.stdout || ""}\n${verified.stderr || ""}`.trim().split(/\r?\n/).slice(-3).join(" ");
+    fail(`manifest signature does not verify for ${manifestRel}: ${detail.slice(0, 400)}`);
+  }
+  console.log(`manifest signature verified: ${signatureRel} over ${manifestRel}`);
+  process.exit(0);
+}
 if (!verifyOnly) {
   if (!rpcUrl) fail("no RPC URL: pass --rpc-url or set RPC_URL");
   if (!/^0x[0-9a-f]{40}$/.test(deployer)) fail("no deployer: pass --deployer or set DEPLOYER");
@@ -584,7 +604,13 @@ async function main() {
     addresses: { factory, implementation, cashier, registry, registryReused: !predicted.registry },
     build,
   });
-  console.log("deployment complete");
+  const manifestRel = `deployments/evm/${networkName}.json`;
+  console.log("chain deployment complete");
+  console.log("release is not complete until the signed manifest PR is merged");
+  console.log(`manifest: ${manifestRel}`);
+  console.log("next: sign the exact manifest bytes with the release signing subkey:");
+  console.log(`  gpg --local-user <release-signing-subkey>! --detach-sign --armor --output ${manifestRel}.asc ${manifestRel}`);
+  console.log(`  gpg --verify ${manifestRel}.asc ${manifestRel}`);
 }
 
 main().catch((error) => {
