@@ -25,6 +25,29 @@ import { readReusableRegistry } from "./manifest-registry.mjs";
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const NETWORKS = JSON.parse(readFileSync(join(ROOT, "tools", "evm-networks.json"), "utf8"));
+
+// A multi-network invocation is handled by a coordinator that preflights every network before sending anything.
+// The dispatch is synchronous and happens before any RPC handle exists, so process.exit is safe on Windows too.
+function requestedNetworks(argv) {
+  const values = [];
+  for (let i = 0; i < argv.length; i += 1) {
+    if (argv[i] === "--network" && argv[i + 1] !== undefined && !argv[i + 1].startsWith("--")) {
+      values.push(...argv[i + 1].split(",").map((item) => item.trim()).filter(Boolean));
+      i += 1;
+    }
+  }
+  return values;
+}
+const rawNetworks = requestedNetworks(process.argv.slice(2));
+if (!process.argv.includes("--help") && !process.argv.includes("-h")
+  && (rawNetworks.length > 1 || rawNetworks.some((name) => name === "all"))) {
+  const multi = spawnSync(
+    process.execPath,
+    [join(dirname(fileURLToPath(import.meta.url)), "deploy-createx-multi.mjs"), ...process.argv.slice(2)],
+    { stdio: "inherit" },
+  );
+  process.exit(multi.status ?? 1);
+}
 const SELECTOR = {
   cashier: "0xed740e97",
   implementation: "0x5c60da1b",
@@ -58,6 +81,7 @@ if (opts.flags.has("help") || opts.flags.has("h")) {
   console.log(
     "usage: node tools/deploy-createx.mjs --network <slug> --deployer <address> --release-id <id> --rpc-url <url> [options]\n"
     + "options: --tag <tag> --account <foundry-account> --private-key-env <ENV> --deploy-registry\n"
+    + "         --replace-registry (with --deploy-registry) replace an existing recorded registry deliberately\n"
     + "         --reserve-releases <n> --gas-buffer-bps <n> --broadcast --confirm --skip-verify --require-verify\n"
     + "         --resume          resume after a broadcast using the existing broadcast file\n"
     + "         --verify-only     verify the sources in the existing manifest (no RPC, no broadcast)",
@@ -80,14 +104,16 @@ const reserveReleases = Number(opts["reserve-releases"] || process.env.RESERVE_R
 const gasBufferBps = Number(opts["gas-buffer-bps"] || process.env.GAS_BUFFER_BPS || 2500);
 const broadcast = opts.flags.has("broadcast") || process.env.BROADCAST === "true";
 const confirm = opts.flags.has("confirm") || process.env.CONFIRM === "true";
-const skipVerify = opts.flags.has("skip-verify");
-const requireVerify = opts.flags.has("require-verify");
+const skipVerify = opts.flags.has("skip-verify") || process.env.SKIP_VERIFY === "true";
+const requireVerify = opts.flags.has("require-verify") || process.env.REQUIRE_VERIFY === "true";
+const replaceRegistry = opts.flags.has("replace-registry") || process.env.REPLACE_REGISTRY === "true";
 if (!verifyOnly) {
   if (!rpcUrl) fail("no RPC URL: pass --rpc-url or set RPC_URL");
   if (!/^0x[0-9a-f]{40}$/.test(deployer)) fail("no deployer: pass --deployer or set DEPLOYER");
   if (!releaseId) fail("no release id: pass --release-id or set RELEASE_ID");
   if (!Number.isSafeInteger(reserveReleases) || reserveReleases < 1) fail("--reserve-releases must be a positive integer");
   if (!Number.isSafeInteger(gasBufferBps) || gasBufferBps < 0) fail("--gas-buffer-bps must be a non-negative integer");
+  if (replaceRegistry && !deployRegistry) fail("--replace-registry requires --deploy-registry");
 }
 
 let rpcId = 1;
@@ -345,6 +371,15 @@ async function main() {
     } else {
       throw new Error(`no existing manifest for ${networkName}: pass --deploy-registry for a first deployment`);
     }
+  } else if (!resume && existsSync(existingManifest)) {
+    const prior = JSON.parse(readFileSync(existingManifest, "utf8"));
+    if (prior.artifacts && prior.artifacts.registry && prior.artifacts.registry.address && !replaceRegistry) {
+      throw new Error(
+        `${networkName} already records registry ${prior.artifacts.registry.address}; a factory release keeps it. `
+        + "Pass --replace-registry together with --deploy-registry only for an explicit registry replacement and "
+        + "maker migration"
+      );
+    }
   }
 
   const tag = opts.tag || process.env.TAG || "";
@@ -368,13 +403,40 @@ async function main() {
       + (predicted.registry ? `, registry ${registryGasEstimate} (buffered ${registryGas})` : "")
       + `; gasPrice ${gasPrice}`);
     console.log(`estimated cost: ${formatNative(cost, token)}; required (${reserveReleases} release(s)): ${formatNative(required, token)}`);
-    if (balance < required) {
-      throw new Error(`shortfall on ${networkName}: need ${formatNative(required, token)}, have ${formatNative(balance, token)}, missing ${formatNative(required - balance, token)}`);
-    }
-    console.log("shortfall: none");
-
+    const shortfall = required > balance ? required - balance : 0n;
     const verifyConfig = network.verify;
     const verifyKeyReady = !verifyConfig?.apiKeyEnv || Boolean(process.env[verifyConfig.apiKeyEnv]);
+    if (opts.flags.has("plan-json")) {
+      const plan = {
+        network: networkName,
+        chainId,
+        gasToken: token,
+        deployer,
+        releaseId,
+        tag,
+        balance: balance.toString(),
+        balanceHuman: formatNative(balance, token),
+        estimatedCost: cost.toString(),
+        estimatedCostHuman: formatNative(cost, token),
+        required: required.toString(),
+        requiredHuman: formatNative(required, token),
+        shortfall: shortfall.toString(),
+        shortfallHuman: formatNative(shortfall, token),
+        factory: predicted.factory.address,
+        factoryRawSalt: predicted.factory.rawSalt,
+        factoryGuardedSalt: predicted.factory.guardedSalt,
+        registry: predicted.registry ? predicted.registry.address : reusedRegistry.address,
+        registryNew: Boolean(predicted.registry),
+        verifyConfigured: Boolean(verifyConfig),
+        verifyKeyReady,
+      };
+      console.log(`__PLAN__${JSON.stringify(plan)}`);
+      return;
+    }
+    if (shortfall > 0n) {
+      throw new Error(`shortfall on ${networkName}: need ${formatNative(required, token)}, have ${formatNative(balance, token)}, missing ${formatNative(shortfall, token)}`);
+    }
+    console.log("shortfall: none");
     if (requireVerify && (skipVerify || !verifyConfig || !verifyKeyReady)) {
       throw new Error(`verification required but not ready for ${networkName}`);
     }
