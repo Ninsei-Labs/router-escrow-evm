@@ -109,6 +109,11 @@ jobs:
       - name: CreateX helper self-test
         run: node tools/check-createx.mjs --self-test
 
+      # The operator is money-moving code even though it is JavaScript: run the full preflight, broadcast,
+      # resume, registry reuse and verify-only flow against anvil with the canonical CreateX runtime.
+      - name: CreateX deploy operator (anvil)
+        run: node tools/check-deploy-createx.mjs
+
       # The guard that reads the deep-fuzz coverage has its own cases: a one-line body passes when its line ran,
       # an unexecuted action fails, and a helper line never counts for an action whose own line is absent.
       - name: Fuzz coverage guard
