@@ -16,6 +16,46 @@ const FILE = join(ROOT, "tools", "evm-networks.json");
 const NETWORKS = JSON.parse(readFileSync(FILE, "utf8"));
 const PREFIXES = ["contracts-testnet", "contracts-mainnet"];
 const NETWORK_PATTERN = /^[a-z0-9][a-z0-9-]*$/;
+const VERIFIERS = new Set(["etherscan", "blockscout", "sourcify"]);
+
+function verifyProblems(name, verify) {
+  const problems = [];
+  if (!verify || typeof verify !== "object" || Array.isArray(verify)) {
+    return [`${name}: verify must be an object`];
+  }
+  if (typeof verify.verifier !== "string" || !VERIFIERS.has(verify.verifier)) {
+    problems.push(`${name}: verify.verifier must be one of ${[...VERIFIERS].join(", ")}`);
+  }
+  if (verify.verifier === "blockscout" && !verify.verifierUrl) {
+    problems.push(`${name}: Blockscout needs verify.verifierUrl`);
+  }
+  if (verify.verifier === "etherscan" && (typeof verify.apiKeyEnv !== "string" || !verify.apiKeyEnv)) {
+    problems.push(`${name}: Etherscan-family verifier needs verify.apiKeyEnv`);
+  }
+  if (verify.verifierUrl !== undefined && (typeof verify.verifierUrl !== "string" || !/^https:\/\//.test(verify.verifierUrl))) {
+    problems.push(`${name}: verify.verifierUrl must be https`);
+  }
+  if (verify.apiKeyEnv !== undefined && (typeof verify.apiKeyEnv !== "string" || !/^[A-Z][A-Z0-9_]*$/.test(verify.apiKeyEnv))) {
+    problems.push(`${name}: verify.apiKeyEnv must be an environment variable name`);
+  }
+  return problems;
+}
+
+function verifyTeeth() {
+  const cases = [
+    ["unknown verifier", { verifier: "wrong" }, "verify.verifier"],
+    ["Blockscout without URL", { verifier: "blockscout" }, "verifierUrl"],
+    ["Etherscan without key env", { verifier: "etherscan" }, "apiKeyEnv"],
+    ["non-https verifierUrl", { verifier: "blockscout", verifierUrl: "http://x" }, "https"],
+    ["bad key env name", { verifier: "etherscan", apiKeyEnv: "bad-name" }, "apiKeyEnv"],
+  ];
+  const failures = [];
+  for (const [label, verify, expected] of cases) {
+    const found = verifyProblems("sample", verify);
+    if (!found.some((line) => line.includes(expected))) failures.push(`teeth: ${label} did not mention ${expected}`);
+  }
+  return failures;
+}
 
 function die(message) {
   console.error(message);
@@ -63,23 +103,9 @@ function check() {
     }
     const sample = `${cfg.releasePrefix}-${name}-2026.11.04`;
     if (resolveRelease(sample) !== name) problems.push(`${name}: release ${sample} does not resolve to it`);
-    if (cfg.verify !== undefined) {
-      if (!cfg.verify || typeof cfg.verify !== "object" || Array.isArray(cfg.verify)) {
-        problems.push(`${name}: verify must be an object`);
-      } else {
-        if (typeof cfg.verify.verifier !== "string" || !cfg.verify.verifier) problems.push(`${name}: verify.verifier is missing`);
-        if (cfg.verify.verifier === "blockscout" && !cfg.verify.verifierUrl) {
-          problems.push(`${name}: Blockscout needs verify.verifierUrl`);
-        }
-        if (cfg.verify.verifierUrl !== undefined && (typeof cfg.verify.verifierUrl !== "string" || !/^https:\/\//.test(cfg.verify.verifierUrl))) {
-          problems.push(`${name}: verify.verifierUrl must be https`);
-        }
-        if (cfg.verify.apiKeyEnv !== undefined && (typeof cfg.verify.apiKeyEnv !== "string" || !/^[A-Z][A-Z0-9_]*$/.test(cfg.verify.apiKeyEnv))) {
-          problems.push(`${name}: verify.apiKeyEnv must be an environment variable name`);
-        }
-      }
-    }
+    if (cfg.verify !== undefined) problems.push(...verifyProblems(name, cfg.verify));
   }
+  problems.push(...verifyTeeth());
   for (const prefix of PREFIXES) {
     if (!Object.values(NETWORKS).some((cfg) => cfg.releasePrefix === prefix && cfg.legacy === true)) {
       problems.push(`${prefix}: no legacy network`);
