@@ -1,0 +1,74 @@
+{
+  "schema": 2,
+  "vm": "evm",
+  "network": "arbitrum-sepolia",
+  "caip2": "eip155:421614",
+  "chainRef": "421614",
+  "status": "live",
+  "release": {
+    "tag": "contracts-testnet-2026.12.04-fix",
+    "commit": "40b376be873ca3581d13994ab97b09b9441c5707",
+    "toolchain": "0.8.38",
+    "deployedAt": "2026-12-04T16:05:19.497Z"
+  },
+  "anchor": {
+    "kind": "block",
+    "value": "334990793"
+  },
+  "artifacts": {
+    "factory": {
+      "role": "factory",
+      "kind": "contract",
+      "address": "0xe692b3526f79d85f666af4b506999f78e0e016c9",
+      "addressFormat": "hex-20",
+      "codeHash": "0x26a50544055c36ac71fba341b5b7d29dae30ce3c615860a6da372da4353ff856",
+      "hashKind": "keccak256",
+      "tx": {
+        "kind": "hash",
+        "value": "0xc7342b91228a70e03a969a08e00595bc1c531a6cbd126f27b9596a60c69b1dab"
+      }
+    },
+    "cashier": {
+      "role": "cashier",
+      "kind": "contract",
+      "address": "0x61636D67f14de81Bc01495f8b2A1071EA609BF89",
+      "addressFormat": "hex-20",
+      "tx": {
+        "kind": "hash",
+        "value": "0xc7342b91228a70e03a969a08e00595bc1c531a6cbd126f27b9596a60c69b1dab"
+      }
+    },
+    "registry": {
+      "role": "registry",
+      "kind": "contract",
+      "address": "0x92191dc3517e15db6468628b1a493576728a9798",
+      "addressFormat": "hex-20",
+      "tx": {
+        "kind": "hash",
+        "value": "0x8f60792dac889008ec5678c6f30790730d278518d512a3b19657829896391adf"
+      }
+    },
+    "implementation": {
+      "role": "implementation",
+      "kind": "contract",
+      "address": "0xb4B3eD2Ff200a35D50dd49020f3D81fD8B6f111d",
+      "addressFormat": "hex-20",
+      "codeHash": "0x9715e61fe70c00dee1cc185e9fc0044aacc1bf94a27edf3db463bc9648e1fefb",
+      "hashKind": "keccak256",
+      "tx": {
+        "kind": "hash",
+        "value": "0xc7342b91228a70e03a969a08e00595bc1c531a6cbd126f27b9596a60c69b1dab"
+      }
+    }
+  },
+  "transactions": [
+    {
+      "contract": "NinseiEscrowFactory",
+      "address": "0xe692b3526f79d85f666af4b506999f78e0e016c9",
+      "tx": {
+        "kind": "hash",
+        "value": "0xc7342b91228a70e03a969a08e00595bc1c531a6cbd126f27b9596a60c69b1dab"
+      }
+    }
+  ]
+}
