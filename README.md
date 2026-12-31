@@ -442,8 +442,7 @@ Verify it before opening the pull request:
 
 `gpg --verify` must report a good signature from the signing subkey. Any change to the manifest after signing
 invalidates the signature; re-sign the exact file that is committed. A signature-only change is also verified
-against the existing manifest. The existing Arbitrum Sepolia manifest predates this rule and stays unsigned until
-its next change.
+against the existing manifest. Every current manifest carries its detached signature.
 
 A key rotation replaces `release-key.asc`, the two fingerprints in `tools/check-manifest-signature.mjs` and this
 section in one reviewed pull request. The key file and verifier paths are listed in `.github/CODEOWNERS`.
@@ -455,3 +454,7 @@ earlier releases in `deployments/archive`.
 
 An adaptor signature in settlement is an OPTION without a decision or code: with it a garbage half could not settle at
 all. Without it the protection rests on the checks each side makes before it signs or pays.
+
+## License
+
+MIT. See [LICENSE](LICENSE).
