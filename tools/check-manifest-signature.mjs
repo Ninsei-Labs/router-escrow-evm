@@ -2,13 +2,13 @@
 // EVERY NEW OR CHANGED DEPLOYMENT MANIFEST MUST CARRY A VALID DETACHED SIGNATURE BY THE NINSEI LABS RELEASE KEY.
 //
 // A manifest under deployments/evm/<network>.json is the address record that the SDK and the node accept. The
-// signature lives beside it as deployments/evm/<network>.json.asc and is made offline with the signing subkey on
-// the hardware token; the private key is never in this repository or in CI. This guard verifies every manifest
-// added or changed in a pull request, every signature-only change for an existing manifest, and the public key file
-// itself. A missing signature, a changed byte, a signature by another key or a different subkey all fail.
+// signature lives beside it as deployments/evm/<network>.json.asc and is made with the signing subkey of the Ninsei
+// Labs release key. This guard verifies every manifest added or changed in a pull request, every signature-only
+// change for an existing manifest, and the public key file itself. A missing signature, a changed byte, a signature
+// by another key or a different subkey all fail.
 //
 // The key fingerprints are pinned here as well as in README.md. A key rotation changes the key file, both fingerprints
-// here and the README in one reviewed pull request. The guard never signs anything and never needs the private key.
+// here and the README in one reviewed pull request. The guard never signs anything.
 //
 // Run on a pull request: node tools/check-manifest-signature.mjs --base <base-sha> --head <head-sha>
 // Run the guard's own checks: node tools/check-manifest-signature.mjs --self-test
@@ -59,14 +59,16 @@ function inspectKey(home, keyPath, expectedPrimary = EXPECTED_PRIMARY, expectedS
     return [`cannot read ${keyPath}: ${error.message}`];
   }
   if (/-----BEGIN PGP PRIVATE KEY BLOCK-----/.test(text)) {
-    return [`${keyPath} contains a private key block`];
+    return [`${keyPath} contains a non-public key block`];
   }
   if (!/-----BEGIN PGP PUBLIC KEY BLOCK-----/.test(text)) {
     return [`${keyPath} has no armored public key block`];
   }
   const imported = gpg(home, ["--import", keyPath]);
   if (imported.status !== 0) return [`cannot import ${keyPath}: ${(imported.stderr || "").trim().slice(0, 300)}`];
-  const listed = gpg(home, ["--with-colons", "--list-keys", expectedPrimary]);
+  const listed = gpg(home, ["--with-colons", "--list-keys"]);
+  // List the whole keyring, not just expectedPrimary: the public key file must contain exactly the pinned primary
+  // and one signing subkey, and an extra key in the same file is a shape defect.
   if (listed.status !== 0) return [`cannot list ${keyPath}: ${(listed.stderr || "").trim().slice(0, 300)}`];
   const keys = parseKeyList(listed.stdout);
   const primaries = keys.filter((key) => key.kind === "pub");
@@ -85,7 +87,16 @@ function inspectKey(home, keyPath, expectedPrimary = EXPECTED_PRIMARY, expectedS
 
 function verifyDetached(home, manifestPath, signaturePath, expectedPrimary = EXPECTED_PRIMARY, expectedSubkey = EXPECTED_SUBKEY) {
   if (!existsSync(signaturePath)) return [`missing detached signature ${signaturePath}`];
-  const verified = gpg(home, ["--status-fd=1", "--verify", signaturePath, manifestPath]);
+  // A Windows checkout may turn the committed LF bytes into CRLF. The signature covers the committed LF bytes, so
+  // verify the normalized copy rather than rejecting a correct signature for a line-ending conversion.
+  const scratch = join(home, "manifest-" + process.pid + "-" + Math.random().toString(16).slice(2) + ".json");
+  writeFileSync(scratch, readFileSync(manifestPath, "utf8").replace(/\r\n/g, "\n"), "utf8");
+  let verified;
+  try {
+    verified = gpg(home, ["--status-fd=1", "--verify", signaturePath, scratch]);
+  } finally {
+    try { rmSync(scratch, { force: true }); } catch { /* best effort */ }
+  }
   if (verified.status !== 0) {
     const detail = `${verified.stdout || ""}\n${verified.stderr || ""}`.trim().split(/\r?\n/).slice(-3).join(" ");
     return [`signature verification failed for ${manifestPath}: ${detail.slice(0, 300)}`];
@@ -209,8 +220,15 @@ function selfTest() {
       "a signature by another key is refused");
     const missing = verifyDetached(verifyHome, manifest, manifest + ".missing.asc", signer.primary, signer.subkey);
     ok(missing.length > 0 && missing[0].includes("missing detached signature"), "a missing signature is refused");
-    const realKeyProblems = inspectKey(verifyHome, join(ROOT, KEY_FILE));
+    const realKeyHome = makeTempHome();
+    homes.push(realKeyHome);
+    const realKeyProblems = inspectKey(realKeyHome, join(ROOT, KEY_FILE));
     ok(realKeyProblems.length === 0, "release-key.asc has the pinned Ninsei Labs fingerprints", realKeyProblems.join("; "));
+    const cliManifest = join(verifyHome, "cli-unsigned.json");
+    writeFileSync(cliManifest, "{\"network\":\"cli\"}\n", "utf8");
+    const cli = spawnSync(process.execPath, [fileURLToPath(import.meta.url), "--manifest", cliManifest], { encoding: "utf8" });
+    ok(cli.status !== 0 && (cli.stdout + cli.stderr).includes("missing detached signature"),
+      "--manifest CLI refuses an unsigned manifest", (cli.stdout + cli.stderr).trim().slice(0, 300));
   } catch (error) {
     failures.push("self-test threw: " + (error && error.message ? error.message : String(error)));
   } finally {
@@ -231,6 +249,7 @@ function main() {
   if (args.includes("--self-test")) return selfTest();
   if (args.includes("--help") || args.includes("-h")) {
     console.log("usage: node tools/check-manifest-signature.mjs --base <sha> --head <sha>");
+    console.log("       node tools/check-manifest-signature.mjs --manifest <file> [...]");
     console.log("       node tools/check-manifest-signature.mjs --self-test");
     return undefined;
   }
@@ -238,6 +257,41 @@ function main() {
     const index = args.indexOf(flag);
     return index === -1 ? null : args[index + 1];
   };
+  const named = [];
+  for (let index = 0; index < args.length; index += 1) {
+    if (args[index] === "--manifest") {
+      if (!args[index + 1] || args[index + 1].startsWith("--")) {
+        console.error("::error::--manifest needs a file path");
+        process.exitCode = 1;
+        return undefined;
+      }
+      named.push(resolve(ROOT, args[index + 1]));
+      index += 1;
+    }
+  }
+  if (named.length) {
+    const home = makeTempHome();
+    try {
+      const problems = [...inspectKey(home, join(ROOT, KEY_FILE))];
+      for (const manifestPath of named) {
+        if (!existsSync(manifestPath)) {
+          problems.push(`${manifestPath}: manifest does not exist`);
+          continue;
+        }
+        const verified = verifyDetached(home, manifestPath, manifestPath + ".asc");
+        if (verified.length) problems.push(`${manifestPath}: ${verified.join("; ")}`);
+        else console.log(`manifest signature: ${manifestPath} ok`);
+      }
+      if (problems.length) {
+        console.error("::error::manifest signatures are not acceptable:");
+        for (const problem of problems) console.error("  - " + problem);
+        process.exitCode = 1;
+      }
+      return undefined;
+    } finally {
+      try { rmSync(home, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }); } catch { /* Windows handle */ }
+    }
+  }
   const base = valueOf("--base") || process.env.BASE_SHA || "";
   const head = valueOf("--head") || process.env.HEAD_SHA || "HEAD";
   if (!base) {

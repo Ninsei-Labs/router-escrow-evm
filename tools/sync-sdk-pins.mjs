@@ -82,6 +82,7 @@ for (const network of candidates) {
   } catch (error) {
     fail(`cannot parse ${manifestPath}: ${error.message}`);
   }
+  const signaturePath = manifestPath + ".asc";
   if (manifest.network !== network) {
     fail(`${manifestPath} names network ${JSON.stringify(manifest.network)}, not ${network}`);
   }
@@ -90,7 +91,10 @@ for (const network of candidates) {
     if (requested.length) fail(`${manifestPath} has release.tag ${JSON.stringify(manifestTag)}, not ${JSON.stringify(tag)}`);
     continue;
   }
-  selected.push({ network, manifestPath, manifest });
+  if (!existsSync(signaturePath)) {
+    fail(`no detached signature at deployments/evm/${network}.json.asc; sign the manifest with the release key before syncing`);
+  }
+  selected.push({ network, manifestPath, signaturePath, manifest });
 }
 if (!selected.length) {
   fail(`no manifest in deployments/evm matches release.tag ${JSON.stringify(tag)}; pass --network to select explicitly`);
@@ -99,7 +103,13 @@ selected.sort((a, b) => a.network.localeCompare(b.network));
 
 console.log(`tag: ${tag}`);
 console.log(`sdk: ${sdkRepository} (branch ${branch}, base ${baseBranch})`);
-for (const item of selected) console.log(`manifest: deployments/evm/${item.network}.json`);
+for (const item of selected) console.log(`manifest: deployments/evm/${item.network}.json (signed: deployments/evm/${item.network}.json.asc)`);
+for (const item of selected) {
+  const verified = spawnSync(process.execPath, [
+    join(ROOT, "tools", "check-manifest-signature.mjs"), "--manifest", item.manifestPath,
+  ], { cwd: ROOT, encoding: "utf8" });
+  if (verified.status !== 0) fail(`manifest signature is not acceptable for ${item.network}: ${(verified.stdout + verified.stderr).trim().slice(-1500)}`);
+}
 if (flags.has("dry-run")) {
   console.log("dry run: no SDK clone, commit, push or PR was made");
   process.exit(0);
@@ -162,10 +172,10 @@ function prBody() {
   const lines = [
     `The contracts release \`${tag}\` recorded the following manifest${selected.length === 1 ? "" : "s"}:`,
     "",
-    ...selected.map((item) => `- \`deployments/evm/${item.network}.json\``),
+    ...selected.map((item) => `- \`deployments/evm/${item.network}.json\` and \`deployments/evm/${item.network}.json.asc\``),
     "",
-    "This change copies the reviewed manifest[s] and regenerates the SDK pins. The generated file is produced by",
-    "`node tools/gen-deployment-pins.mjs --write`; do not edit it by hand.",
+    "This change copies the signed manifest[s] and their signatures, then regenerates the SDK pins. The generated file",
+    "is produced by `node tools/gen-deployment-pins.mjs --write`; do not edit it by hand.",
   ];
   return lines.join("\n");
 }
@@ -191,7 +201,9 @@ try {
     const dest = join(sdk, "deployments", "evm", `${item.network}.json`);
     mkdirSync(dirname(dest), { recursive: true });
     copyFileSync(item.manifestPath, dest);
+    copyFileSync(item.signaturePath, dest + ".asc");
     allowed.add(`deployments/evm/${item.network}.json`);
+    allowed.add(`deployments/evm/${item.network}.json.asc`);
   }
   node(["tools/gen-deployment-pins.mjs", "--write"], sdk);
   const status = git(["status", "--porcelain"], sdk).split(/\r?\n/).filter(Boolean);

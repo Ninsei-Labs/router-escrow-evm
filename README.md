@@ -421,10 +421,7 @@ the clients; addresses are not copied by hand.
 Every pull request that adds or changes a manifest under `deployments/evm/` must include its detached OpenPGP
 signature: `deployments/evm/<network>.json.asc`. CI verifies every changed manifest against
 [`release-key.asc`](release-key.asc) and fails on a missing signature, a changed manifest byte, another key or
-another subkey. The signature is made offline with the hardware token; the private key is never in this repository
-or in CI.
-
-The public key is the Ninsei Labs release key:
+another subkey. The public key is the Ninsei Labs release key:
 
 - primary key (certifies only): `4D24 EF9E 532B 003F A206  8AFC CE0C 637F E3AE F375`
 - signing subkey: `1AF5 6ADE B1FE 01A3 772D  1ED3 E73A 48C7 5B9D 6AC4`
