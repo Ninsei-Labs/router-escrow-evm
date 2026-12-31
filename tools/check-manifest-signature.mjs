@@ -2,13 +2,13 @@
 // EVERY NEW OR CHANGED DEPLOYMENT MANIFEST MUST CARRY A VALID DETACHED SIGNATURE BY THE NINSEI LABS RELEASE KEY.
 //
 // A manifest under deployments/evm/<network>.json is the address record that the SDK and the node accept. The
-// signature lives beside it as deployments/evm/<network>.json.asc and is made offline with the signing subkey on
-// the hardware token; the private key is never in this repository or in CI. This guard verifies every manifest
-// added or changed in a pull request, every signature-only change for an existing manifest, and the public key file
-// itself. A missing signature, a changed byte, a signature by another key or a different subkey all fail.
+// signature lives beside it as deployments/evm/<network>.json.asc and is made with the signing subkey of the Ninsei
+// Labs release key. This guard verifies every manifest added or changed in a pull request, every signature-only
+// change for an existing manifest, and the public key file itself. A missing signature, a changed byte, a signature
+// by another key or a different subkey all fail.
 //
 // The key fingerprints are pinned here as well as in README.md. A key rotation changes the key file, both fingerprints
-// here and the README in one reviewed pull request. The guard never signs anything and never needs the private key.
+// here and the README in one reviewed pull request. The guard never signs anything.
 //
 // Run on a pull request: node tools/check-manifest-signature.mjs --base <base-sha> --head <head-sha>
 // Run the guard's own checks: node tools/check-manifest-signature.mjs --self-test
@@ -59,7 +59,7 @@ function inspectKey(home, keyPath, expectedPrimary = EXPECTED_PRIMARY, expectedS
     return [`cannot read ${keyPath}: ${error.message}`];
   }
   if (/-----BEGIN PGP PRIVATE KEY BLOCK-----/.test(text)) {
-    return [`${keyPath} contains a private key block`];
+    return [`${keyPath} contains a non-public key block`];
   }
   if (!/-----BEGIN PGP PUBLIC KEY BLOCK-----/.test(text)) {
     return [`${keyPath} has no armored public key block`];
