@@ -3,7 +3,7 @@
 #
 # This is the shell half of tools/deploy-manifest.mjs: it reads the Foundry broadcast, the factory state and the
 # factory transaction receipt, then lets the Node tool write the VM-neutral JSON. Run it
-# after the broadcast, with the variables of README.md, "Releasing".
+# after the broadcast, with the variables in docs/releases.md, "Releasing".
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
