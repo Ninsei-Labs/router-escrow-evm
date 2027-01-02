@@ -35,8 +35,8 @@
 
 ## Release sequence
 
-The steps are in README.md, "Releasing". After the SDK release, bump the remaining client pins; the node and the site
-do not receive automatic pin pull requests.
+The steps are in [Releasing](docs/releases.md#releasing). After the SDK release, bump the remaining client pins;
+the node and the site do not receive automatic pin pull requests.
 
 ## Release-owner checks
 

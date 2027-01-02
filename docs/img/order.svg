@@ -1,0 +1,52 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="536" height="342" viewBox="0 0 536 342" role="img" aria-labelledby="title description">
+  <title id="title">When a funded Ninsei order can close</title>
+  <desc id="description">Before readyBy an unmarked order can be refunded and a marked order can be claimed. From readyBy up to t1 either can be claimed. At t1 claims close and refunds open. While the order is open and unmarked the claimer can also decline it.</desc>
+  <rect x="1" y="1" width="534" height="340" rx="14" fill="#171526" stroke="#413c60" stroke-width="2"/>
+  <g fill="none" stroke="#7066ad" stroke-width="2.5">
+    <path d="M33 36V235"/>
+    <path d="M26 137l7 7 7-7m-14 66 7 7 7-7"/>
+  </g>
+  <g fill="#a69aff" stroke="#171526" stroke-width="4">
+    <circle cx="33" cy="35" r="9"/>
+    <circle cx="33" cy="167" r="9"/>
+    <circle cx="33" cy="234" r="9"/>
+  </g>
+  <path stroke="#413c60" stroke-width="1.5" d="M60 133H510M60 200H510M26 269H510"/>
+  <g font-family="DejaVu Sans, sans-serif" font-size="20" fill="#f3f1ff">
+    <g font-weight="bold">
+      <text x="59" y="42">Before readyBy</text>
+      <text x="59" y="174">From readyBy until t1</text>
+      <text x="59" y="241">From t1</text>
+    </g>
+    <g fill="#d2cfea">
+      <text x="78" y="77">Unmarked</text>
+      <text x="78" y="115">Marked ready</text>
+      <text x="29" y="312">Any time if unmarked</text>
+    </g>
+    <g stroke="#a69aff" stroke-width="2.5" fill="none" stroke-linecap="round" stroke-linejoin="round">
+      <path d="M252 70h113m-7-7 7 7-7 7M252 108h113m-7-7 7 7-7 7"/>
+      <path d="M323 167h42m-7-7 7 7-7 7M195 234h170m-7-7 7 7-7 7"/>
+      <path d="M268 305h60m-7-7 7 7-7 7"/>
+    </g>
+    <g font-weight="bold" text-anchor="middle">
+      <g fill="#47342a">
+        <rect x="384" y="53" width="126" height="34" rx="7"/>
+        <rect x="384" y="217" width="126" height="34" rx="7"/>
+      </g>
+      <g fill="#ffbf70">
+        <text x="447" y="77">Refund</text>
+        <text x="447" y="241">Refund</text>
+      </g>
+      <g fill="#37325f">
+        <rect x="384" y="91" width="126" height="34" rx="7"/>
+        <rect x="384" y="150" width="126" height="34" rx="7"/>
+      </g>
+      <g fill="#d4cbff">
+        <text x="447" y="115">Claim</text>
+        <text x="447" y="174">Claim</text>
+      </g>
+      <rect x="348" y="287" width="162" height="36" rx="7" fill="#302d45"/>
+      <text x="429" y="312">Also decline</text>
+    </g>
+  </g>
+</svg>

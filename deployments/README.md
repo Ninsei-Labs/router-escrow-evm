@@ -1,14 +1,15 @@
 # Deployment manifests
 
 One JSON file per VM and network: `deployments/<vm>/<network>.json`, written by `tools/record-deploy-manifest.sh`
-for the direct-CREATE path or by `tools/deploy-createx.mjs` for a CreateX deployment (README.md, "Releasing"). A release is tagged `contracts-testnet-<network>-*` or
+for the direct-CREATE path or by `tools/deploy-createx.mjs` for a CreateX deployment
+(see [Releasing](../docs/releases.md#releasing)). A release is tagged `contracts-testnet-<network>-*` or
 `contracts-mainnet-<network>-*`; the legacy `contracts-testnet-*` / `contracts-mainnet-*` tags resolve to the
 Arbitrum entries. One release tag may cover several networks; each network has its own manifest.
 The file is opened as a pull request; it is never pushed straight to `main`. Every pull request that adds or changes
 a manifest under `deployments/evm/` must include its detached OpenPGP signature `deployments/evm/<network>.json.asc`;
-README.md explains how to sign and verify it and which key is accepted. `tools/sync-sdk-pins.mjs` verifies that
-signature with the pinned key and copies both the manifest and the `.asc` file into the SDK; it refuses a manifest
-without a valid signature. Before the current file is overwritten,
+[Manifest integrity checks](../docs/manifest-checks.md) explain how to sign and verify it and which key is accepted.
+`tools/sync-sdk-pins.mjs` verifies that signature with the pinned key and copies both the manifest and the `.asc`
+file into the SDK; it refuses a manifest without a valid signature. Before the current file is overwritten,
 the script copies it to `deployments/archive/<chainId>-<previous-tag>.json`: old orders remain on the old factory,
 and a recovery page must still find that address.
 

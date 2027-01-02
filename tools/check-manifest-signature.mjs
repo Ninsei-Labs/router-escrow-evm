@@ -7,8 +7,8 @@
 // change for an existing manifest, and the public key file itself. A missing signature, a changed byte, a signature
 // by another key or a different subkey all fail.
 //
-// The key fingerprints are pinned here as well as in README.md. A key rotation changes the key file, both fingerprints
-// here and the README in one reviewed pull request. The guard never signs anything.
+// The key fingerprints are pinned here as well as in docs/manifest-checks.md. A key rotation changes the key file,
+// both fingerprints here and that document in one reviewed pull request. The guard never signs anything.
 //
 // Run on a pull request: node tools/check-manifest-signature.mjs --base <base-sha> --head <head-sha>
 // Run the guard's own checks: node tools/check-manifest-signature.mjs --self-test
